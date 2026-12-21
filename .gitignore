@@ -1,0 +1,22 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# 本地密钥与产物
+.env
+.cache/
+logs/
+downloads/
+*.log
+.pytest_cache/
+.ruff_cache/
+
+# 原八爪鱼 RPA 流程快照，含真实凭据，禁止提交
+docs/rpa-source/

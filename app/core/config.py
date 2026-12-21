@@ -1,0 +1,77 @@
+"""配置加载：密钥走 .env，业务配置走 config/settings.yaml。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import yaml
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings:
+    """全局配置。密钥只从环境变量读，不允许写进 yaml 或代码。"""
+
+    def __init__(self) -> None:
+        load_dotenv(ROOT / ".env")
+        raw = yaml.safe_load(
+            (ROOT / "config" / "settings.yaml").read_text(encoding="utf-8")
+        )
+
+        site = raw["site"]
+        feishu = raw["feishu"]
+        paths = raw["paths"]
+        browser = raw["browser"]
+        task = raw["task"]
+
+        # 密钥
+        self.rpa_username: str = self._env("RPA_USERNAME")
+        self.rpa_password: str = self._env("RPA_PASSWORD")
+        self.feishu_app_id: str = self._env("FEISHU_APP_ID")
+        self.feishu_app_secret: str = self._env("FEISHU_APP_SECRET")
+        self.dashscope_api_key: str = self._env("DASHSCOPE_API_KEY")
+        self.feishu_webhook: str = self._env("FEISHU_WEBHOOK")
+
+        # 站点
+        self.login_url: str = site["login_url"]
+        self.root_url: str = site["root_url"]
+
+        # 飞书
+        self.feishu_app_token: str = feishu["app_token"]
+        self.table_demand: str = feishu["table_demand"]
+        self.table_library: str = feishu["table_library"]
+        self.wiki_space_id: str = str(feishu["wiki_space_id"])
+        self.wiki_parent_token: str = feishu["wiki_parent_token"]
+        self.wiki_base_url: str = feishu["wiki_base_url"]
+        self.upload_folder_name: str = feishu["upload_folder_name"]
+
+        # 路径
+        self.downloads_dir: Path = self._path(paths["downloads"])
+        self.logs_dir: Path = self._path(paths["logs"])
+        self.state_file: Path = self._path(paths["state_file"])
+
+        # 浏览器
+        self.headless: bool = bool(browser.get("headless", True))
+        self.slow_mo_ms: int = int(browser.get("slow_mo_ms", 0))
+
+        # 任务
+        self.hostel_days: int = int(task.get("hostel_days", 3))
+        self.download_timeout_s: int = int(task.get("download_timeout_s", 180))
+        self.record_wait_timeout_s: int = int(task.get("record_wait_timeout_s", 60))
+
+    @staticmethod
+    def _env(name: str) -> str:
+        value = os.getenv(name, "").strip()
+        if not value:
+            raise RuntimeError(f"缺少环境变量 {name}，请检查 .env")
+        return value
+
+    @staticmethod
+    def _path(value: str) -> Path:
+        p = Path(value)
+        return p if p.is_absolute() else ROOT / p
+
+
+settings = Settings()

@@ -1,0 +1,84 @@
+﻿# 日常查新任务启动脚本。
+# 用途：切换到项目根目录，设置 UTF-8 输出，调用 uv 执行 daily 子命令，
+#       并把本次执行结果追加到 logs\run_daily.log（不依赖 Python）。
+# 账号与密钥只从 .env 读取，本脚本不保存任何凭据。
+
+[CmdletBinding()]
+param(
+    [switch]$Headful,   # 有头模式，便于观察浏览器和调试页面定位
+    [switch]$DryRun     # 只查流程不下单
+)
+
+$ErrorActionPreference = "Stop"
+
+# 1. 切到项目根目录（scripts 的上一级）。计划任务的工作目录不可靠，必须显式切换。
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath $repoRoot -PathType Container)) {
+    throw "找不到项目根目录: $repoRoot"
+}
+Set-Location -LiteralPath $repoRoot
+
+# 2. 统一 UTF-8，避免中文日志在控制台和计划任务里乱码。
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONIOENCODING = "utf-8"
+
+# 3. 准备 PowerShell 侧的运行日志。
+$logDir = Join-Path $repoRoot "logs"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$logFile = Join-Path $logDir "run_daily.log"
+
+function Write-RunLog {
+    param([string]$Message)
+    $line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Message
+    try {
+        Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
+    } catch {
+        # 日志写不进去不应覆盖任务本身的退出码
+        Write-Warning ("写运行日志失败: {0}" -f $_.Exception.Message)
+    }
+}
+
+# 4. 优先用 PATH 里的 uv；找不到时回退到本机固定安装位置。
+$uvExe = $null
+$uvCommand = Get-Command -Name "uv" -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($uvCommand) {
+    $uvExe = $uvCommand.Source
+} elseif (Test-Path -LiteralPath "E:\Tools\uv-env\Scripts\uv.exe") {
+    $uvExe = "E:\Tools\uv-env\Scripts\uv.exe"
+}
+
+if (-not $uvExe) {
+    Write-Host "错误：未找到 uv。请把 uv 加入 PATH，或确认 E:\Tools\uv-env\Scripts\uv.exe 存在。" -ForegroundColor Red
+    Write-RunLog "exit=1 mode=uv-not-found error=未找到 uv"
+    exit 1
+}
+
+# 5. 组装参数并执行。开关原样透传给 Python CLI。
+$uvArgs = @("run", "--no-sync", "python", "-m", "app.main", "daily")
+$modeParts = @()
+if ($Headful) {
+    $uvArgs += "--headful"
+    $modeParts += "headful"
+}
+if ($DryRun) {
+    $uvArgs += "--dry-run"
+    $modeParts += "dry-run"
+}
+$mode = if ($modeParts.Count -gt 0) { $modeParts -join "," } else { "default" }
+
+$exitCode = 1
+try {
+    & $uvExe @uvArgs
+    $exitCode = $LASTEXITCODE
+    if ($null -eq $exitCode) {
+        $exitCode = 1
+    }
+} catch {
+    Write-Host ("执行失败: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    $exitCode = 1
+}
+
+# 6. 记录本次执行并原样返回退出码，供任务计划判断成功/失败。
+Write-RunLog ("exit={0} mode={1}" -f $exitCode, $mode)
+exit $exitCode

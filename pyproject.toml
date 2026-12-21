@@ -1,0 +1,23 @@
+[project]
+name = "standard-rpa"
+version = "0.1.0"
+description = "标准查新自动化：替代八爪鱼 RPA 的轻量级 Python 工具"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "filelock>=4.3.1",
+    "httpx>=0.29.0",
+    "playwright>=1.65.2",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+    "tenacity>=9.2.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

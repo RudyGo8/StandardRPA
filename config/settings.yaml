@@ -1,0 +1,30 @@
+site:
+  # 登录页（未登录时访问任何后台页都会跳到这里）
+  login_url: "https://www.bz100.cn/membercms/html/navigation_position!index.action?ouidop=402881b436e7105a0136e80033430002"
+  # 登录后的后台入口，用于判定登录状态
+  root_url: "https://www.bz100.cn/member/member/admin!root.action"
+
+feishu:
+  # 多维表格 app_token（wiki 节点 VARYwd3sMiGabKkB8RycV2gangc 对应的 bitable）
+  app_token: "CjQpb6LpSa726CsMPsUcIeK3nxb"
+  table_demand: "tblQA9KnRykPEbjr"    # 外部标准检索需求表
+  table_library: "tbl7ih1R1xKlc3KR"   # 国家行业外部标准检索表
+  # PDF 归档到飞书知识库：先上传到应用云盘临时文件夹，再移动到知识库父节点下
+  wiki_space_id: "7627680649188477909"
+  wiki_parent_token: "K4EPwix8eiW6TLk2xQBc9cZCnFh"
+  wiki_base_url: "https://aimagene.feishu.cn/wiki/"
+  upload_folder_name: "RPA临时上传"
+
+paths:
+  downloads: "downloads"
+  logs: "logs"
+  state_file: ".cache/state.json"
+
+browser:
+  headless: true
+  slow_mo_ms: 0
+
+task:
+  hostel_days: 3              # 托管天数，与原 RPA 保持一致
+  download_timeout_s: 180     # 等待「索取下载」出现的超时
+  record_wait_timeout_s: 60   # 下单后等待索取记录可查询的超时

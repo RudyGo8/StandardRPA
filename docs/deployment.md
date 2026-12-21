@@ -1,6 +1,6 @@
 # 部署与运行
 
-本文面向 Windows 10/11，所有命令均在 **Windows PowerShell 5.1** 中执行。项目是“按需启动”的一次性任务：没有 Web 服务、数据库和常驻进程，每天由任务计划触发，执行完立即退出。
+本文面向 Windows 10/11，所有命令均在 **Windows PowerShell 5.1** 中执行。项目是“按需启动”的一次性任务：没有 Web 服务、外部数据库服务和常驻进程（本地状态使用 SQLite 文件 `.cache/state.db`），每天由任务计划触发，执行完立即退出。
 
 ## 1. 环境要求
 
@@ -86,11 +86,11 @@ notepad .env
 notepad config\settings.yaml
 ```
 
-关键字段：`site.login_url`、`site.root_url`、`feishu.app_token`、`feishu.table_demand`、`feishu.table_library`、`feishu.wiki_space_id`、`feishu.wiki_parent_token`、`feishu.wiki_base_url`、`feishu.upload_folder_name`、`paths.downloads`、`paths.logs`、`paths.state_file`、`browser.headless`、`browser.slow_mo_ms`、`task.hostel_days`、`task.download_timeout_s`、`task.record_wait_timeout_s`。
+关键字段：`site.login_url`、`site.root_url`、`feishu.app_token`、`feishu.table_demand`、`feishu.table_library`、`feishu.wiki_space_id`、`feishu.wiki_parent_token`、`feishu.wiki_base_url`、`feishu.upload_folder_name`、`paths.downloads`、`paths.logs`、`paths.state_file`、`paths.database`、`browser.headless`、`browser.slow_mo_ms`、`browser.ignore_https_errors`、`task.hostel_days`、`task.download_timeout_s`、`task.record_wait_timeout_s`、`cleanup.enabled`、`cleanup.retention_days`、`cleanup.remote_temp_folders`。
 
 ### 2.6 试跑
 
-先只检索、不下单、不回写需求表（无需求或异常时仍可能发送飞书通知）：
+先只检索、不下单、不回写需求表（dry-run 下不发送任何飞书消息）：
 
 ```powershell
 uv run --no-sync python -m app.main daily --dry-run
@@ -211,6 +211,7 @@ Unregister-ScheduledTask -TaskName "StandardRPA-Daily" -Confirm:$false
 | `logs\run_daily.log` | PowerShell 启动脚本的执行记录，每行含时间戳和退出码 |
 | `downloads\` | 下载的 PDF |
 | `.cache\state.json` | Playwright 登录状态 |
+| `.cache\state.db` | SQLite 运行状态、幂等与断点数据 |
 | `.cache\daily.lock` | 进程互斥锁 |
 
 查看最近的日志：

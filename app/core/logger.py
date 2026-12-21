@@ -6,7 +6,7 @@ import logging
 import sys
 from datetime import date
 
-from app.core.config import settings
+from app.core.config import get_settings
 
 _configured = False
 
@@ -16,8 +16,8 @@ def _setup() -> None:
     if _configured:
         return
 
-    settings.logs_dir.mkdir(parents=True, exist_ok=True)
-    log_file = settings.logs_dir / f"{date.today():%Y%m%d}.log"
+    get_settings().logs_dir.mkdir(parents=True, exist_ok=True)
+    log_file = get_settings().logs_dir / f"{date.today():%Y%m%d}.log"
 
     fmt = logging.Formatter(
         "%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"

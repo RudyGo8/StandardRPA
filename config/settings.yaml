@@ -19,12 +19,22 @@ paths:
   downloads: "downloads"
   logs: "logs"
   state_file: ".cache/state.json"
+  database: ".cache/state.db"   # SQLite 持久化（运行、需求、事件、归档、断点）
 
 browser:
   headless: true
   slow_mo_ms: 0
+  # 默认开启 HTTPS 证书校验；确需访问证书异常站点时才改为 true
+  ignore_https_errors: false
 
 task:
   hostel_days: 3              # 托管天数，与原 RPA 保持一致
   download_timeout_s: 180     # 等待「索取下载」出现的超时
   record_wait_timeout_s: 60   # 下单后等待索取记录可查询的超时
+
+cleanup:
+  enabled: true
+  # 仅清理已归档（处理完成）且超过保留天数的文件；不删除无法确认归属的文件
+  retention_days: 7
+  # 清理时同时删除本次应用创建并记录在案的飞书临时上传文件夹
+  remote_temp_folders: true

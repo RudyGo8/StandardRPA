@@ -7,12 +7,12 @@ from contextlib import contextmanager
 
 from filelock import FileLock, Timeout
 
-from app.core.config import settings
+from app.core.config import get_settings
 
 
 @contextmanager
 def run_lock(name: str) -> Iterator[None]:
-    lock_file = settings.state_file.parent / f"{name}.lock"
+    lock_file = get_settings().state_file.parent / f"{name}.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(str(lock_file))
     try:

@@ -2,6 +2,52 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- P1.5 业务正确性：`DetailPage` 读取全部数据行；标准编号规范化（NFKC、连字符统一、去空白、大写）后精确匹配，禁止双向子串误匹配；标准文件身份包含年份版本。
+- 配置延迟初始化：`get_settings()` 懒加载缓存，无 `.env` 时 `python -m app.main --help` 可正常执行。
+- 运行期间登录态失效恢复：`LoginService.recover_if_expired()`，默认最多 2 次，恢复失败按登录失败处理。
+- 分类重试：飞书/验证码适配层区分网络异常、429、限流码 99991400、可重试 5xx（500/502/503/504）与不重试的 4xx/501。
+- P2 持久化：标准库 `sqlite3` 状态库（`paths.database`，默认 `.cache/state.db`），表 `runs` / `demand_items` / `events` / `file_archives` / `checkpoints`，按 `PRAGMA user_version` 迁移。
+- 需求级 + 标准文件级双层幂等；任务中断后断点续跑；不确定的下单/上传结果先核验远端（索取记录 / 知识库同名节点）再继续。
+- 下载文件 SHA-256 校验复用；回写按原始编号与信息网编号双重查找避免重复记录；完成通知去重与失败补发队列。
+- 可配置清理策略（`cleanup.*`）：仅清理已归档、超过保留天数且归属明确的本地下载文件与记录在案的飞书临时上传文件夹。
+- HTTPS 证书校验默认开启（`browser.ignore_https_errors` 默认 `false`）。
+- 业务规则与筛选差异文档 [docs/business-rules.md](docs/business-rules.md)。
+- 新增测试覆盖重复需求、同标准多需求、不同版本、下单超时核验、下载后中断、上传后数据库未更新、回写失败重跑、通知失败补发、登录态失效、飞书限流/网络重试、任务锁、dry-run 无副作用、数据库初始化与迁移。
+
+### Changed
+
+- 运行模式由“直接处理”改为“状态机 + 持久化编排”，dry-run 不初始化数据库、不写状态。
+- 业务完成状态与完成通知状态独立持久化；通知失败不改变成功结果与退出码。
+- 浏览器默认开启证书校验。
+
+## [0.3.0] - 2026-12-21
+
+### Changed
+
+- 工程化重构：按 `core / adapters / modules` 分层，daily 工作流编排与业务服务拆分。
+- 飞书客户端拆分为认证、HTTP、多维表格、知识库、消息通知模块；国标业务字段映射集中到 `services/mapping.py`。
+- 页面对象只保留页面交互与数据提取，业务判定集中到 `rules.py`。
+- 移除 `_DRY_RUN` 全局状态，引入 `TaskContext` / `ItemResult` / `TaskResult`。
+- 通知发送失败不再影响已完成业务状态；dry-run 下不发送任何飞书消息。
+- 配置加载与校验保持集中在 `app/core/config.py`。
+
+### Added
+
+- 登录失败群告警（与原流程一致，dry-run 下不发送）。
+- 飞书 Webhook 响应兼容 `code` 与 `StatusCode` 两种成功码字段。
+- 浏览器启动失败时释放 Playwright 资源。
+- Ruff 检查/格式化配置与 GitHub Actions CI。
+- 回归测试覆盖：无待处理需求、标准编号为空、检索为空/多结果、标准编号不匹配、已经索取、正常下单、PDF 下载失败、飞书上传失败、飞书回写失败、消息发送失败、dry-run、单条失败隔离；本地静态页面测试检索与索取记录提取。
+- 架构文档与重构基线文档。
+
+### Removed
+
+- 旧目录 `app/services/`、`app/pages/`、`app/tasks/`。
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

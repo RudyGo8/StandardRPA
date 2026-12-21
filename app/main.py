@@ -7,8 +7,6 @@ import sys
 
 from app.core.logger import get_logger
 
-log = get_logger(__name__)
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="standard-rpa", description="标准查新自动化")
@@ -26,9 +24,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("search", help="外部标准需求检索（未实现）")
 
     args = parser.parse_args(argv)
+    log = get_logger(__name__)
 
     if args.command == "daily":
-        from app.tasks.daily import run_daily
+        from app.modules.standard.workflows.daily import run_daily
 
         return run_daily(dry_run=args.dry_run, headless=not args.headful)
 

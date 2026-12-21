@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -25,6 +26,7 @@ class Settings:
         paths = raw["paths"]
         browser = raw["browser"]
         task = raw["task"]
+        cleanup = raw.get("cleanup") or {}
 
         # 密钥
         self.rpa_username: str = self._env("RPA_USERNAME")
@@ -51,15 +53,25 @@ class Settings:
         self.downloads_dir: Path = self._path(paths["downloads"])
         self.logs_dir: Path = self._path(paths["logs"])
         self.state_file: Path = self._path(paths["state_file"])
+        self.database_path: Path = self._path(paths.get("database", ".cache/state.db"))
 
         # 浏览器
         self.headless: bool = bool(browser.get("headless", True))
         self.slow_mo_ms: int = int(browser.get("slow_mo_ms", 0))
+        # 默认开启 HTTPS 证书校验；确需访问证书异常站点时再显式关闭
+        self.ignore_https_errors: bool = bool(browser.get("ignore_https_errors", False))
 
         # 任务
         self.hostel_days: int = int(task.get("hostel_days", 3))
         self.download_timeout_s: int = int(task.get("download_timeout_s", 180))
         self.record_wait_timeout_s: int = int(task.get("record_wait_timeout_s", 60))
+
+        # 清理策略：只清理归属明确且已完成处理的文件
+        self.cleanup_enabled: bool = bool(cleanup.get("enabled", True))
+        self.cleanup_retention_days: int = int(cleanup.get("retention_days", 7))
+        self.cleanup_remote_temp_folders: bool = bool(
+            cleanup.get("remote_temp_folders", True)
+        )
 
     @staticmethod
     def _env(name: str) -> str:
@@ -74,4 +86,7 @@ class Settings:
         return p if p.is_absolute() else ROOT / p
 
 
-settings = Settings()
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """延迟加载并缓存配置；首次调用时才读取 .env 并校验密钥。"""
+    return Settings()

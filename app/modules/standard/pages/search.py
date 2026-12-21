@@ -1,0 +1,122 @@
+"""标准检索页：打开高级检索、校正状态条件、检索并进入服务页。"""
+
+from __future__ import annotations
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Frame, Page
+
+from app.adapters.browser import wait_frame
+from app.core.errors import BusinessError
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class SearchPage:
+    def __init__(self, page: Page) -> None:
+        self.page = page
+
+    def _main(self) -> Frame:
+        """每次重新取 mainFrame，检索导航后旧引用可能失效。"""
+        return wait_frame(self.page, "mainFrame")
+
+    def _menu(self) -> Frame:
+        return wait_frame(self.page, "menuFrame")
+
+    def open_advanced(self) -> None:
+        """菜单「标准检索 → 标准高级检索」，等检索表单出现。"""
+        menu = self._menu()
+        advanced = menu.locator("dd a", has_text="标准高级检索").first
+        main = self._main()
+        try:
+            # 菜单可能已展开，此时再点 dt 反而会收起
+            if not advanced.is_visible():
+                menu.locator("dt span", has_text="标准检索").first.click()
+            advanced.wait_for(state="visible", timeout=15000)
+            # 结果页里也有 #keyword/#searchButton1，必须等 mainFrame 真正刷新到检索页
+            with self.page.expect_event(
+                "framenavigated",
+                predicate=lambda f: f.name == "mainFrame",
+                timeout=60000,
+            ):
+                advanced.click()
+        except PlaywrightError as exc:
+            raise BusinessError("菜单中未找到「标准检索 → 标准高级检索」") from exc
+
+        try:
+            main.wait_for_load_state("domcontentloaded", timeout=30000)
+            main.wait_for_url(
+                lambda url: "standard!search.action" in url, timeout=30000
+            )
+            main.locator("#searchButton1").wait_for(state="visible", timeout=60000)
+            main.locator("#keyword").wait_for(state="visible", timeout=10000)
+        except PlaywrightError as exc:
+            raise BusinessError("打开「标准高级检索」页失败：检索表单未出现") from exc
+
+    def ensure_filters(self) -> None:
+        """确保状态为 现行勾选、未生效勾选、废止不勾选。"""
+        main = self._main()
+        for value, wanted in (("现行", True), ("未生效", True), ("废止", False)):
+            box = main.locator(f"input[type=checkbox][value='{value}']").first
+            try:
+                box.wait_for(state="visible", timeout=10000)
+                if box.is_checked() != wanted:
+                    box.set_checked(wanted)
+            except PlaywrightError as exc:
+                raise BusinessError(f"检索条件「{value}」复选框未找到") from exc
+        log.info("检索条件已确认：现行=勾选，未生效=勾选，废止=不勾选")
+
+    def search(self, std_no: str) -> int:
+        """按标准编号检索，返回结果表中「服务」按钮数量（0 表示无结果）。"""
+        main = self._main()
+        try:
+            main.fill("#keyword", std_no)
+            # 提交表单会让 mainFrame 整帧导航到结果页；结果页 URL 与上一次相同，必须靠导航事件区分
+            with self.page.expect_event(
+                "framenavigated",
+                predicate=lambda f: f.name == "mainFrame",
+                timeout=60000,
+            ):
+                main.locator("#searchButton1").click(timeout=60000)
+            main.wait_for_load_state("domcontentloaded", timeout=30000)
+            main.locator("table#mytable").first.wait_for(state="visible", timeout=30000)
+            # 有结果时表里出现数据行（td）；无结果时「没有找到任何记录」在表格外层的页面文本里
+            main.wait_for_function(
+                """() => {
+                    const t = document.querySelector('table#mytable');
+                    if (!t) return false;
+                    return !!t.querySelector('td')
+                        || document.body.innerText.includes('没有找到任何记录');
+                }""",
+                timeout=30000,
+            )
+            if "没有找到任何记录" in main.locator("body").inner_text():
+                log.warning("标准「%s」检索结果为空", std_no)
+                return 0
+            count = (
+                main.locator("table#mytable").first.locator("a#addCartButton").count()
+            )
+        except PlaywrightError as exc:
+            raise BusinessError(
+                f"检索标准「{std_no}」失败：结果页未加载或结构不符"
+            ) from exc
+        log.info("标准「%s」检索到 %d 条结果", std_no, count)
+        return count
+
+    def click_service(self) -> None:
+        """点结果行里唯一的「服务」按钮；多行说明检索不唯一，直接报错。"""
+        main = self._main()
+        buttons = main.locator("table#mytable a#addCartButton")
+        try:
+            buttons.first.wait_for(state="visible", timeout=15000)
+        except PlaywrightError as exc:
+            raise BusinessError("检索结果中没有「服务」按钮") from exc
+        count = buttons.count()
+        if count != 1:
+            raise BusinessError(
+                f"「服务」按钮数量为 {count} 个，预期 1 个，检索结果不唯一"
+            )
+        try:
+            buttons.first.click()
+        except PlaywrightError as exc:
+            raise BusinessError("点击「服务」按钮失败") from exc

@@ -50,10 +50,10 @@ app/
    ├─ models.py     Demand/StandardInfo/SearchCheck/DownloadResult/ArchiveResult/SendOutcome/
    │                SearchResultItem/StandardSearchResult/MonthlyChange 等
    ├─ rules.py      规范化/精确匹配/版本与文件身份/需求指纹/检索解析/月度比对/PDF 校验
-   ├─ pages/        login / search / cart / detail
-   ├─ services/     mapping / demands / login / search / ordering / download /
+   ├─ pages/        login / search / cart / detail / hosted
+   ├─ services/     mapping / demands / login / search / ordering / download / hosted_excel /
    │                archive / writeback / notify / state / cleanup
-   └─ workflows/    daily.py / search.py / monthly.py
+   └─ workflows/    daily.py / search.py / monthly.py（CLI 与只读比对）/ monthly_live.py（月度查新）/ common.py
 tests/              单元/服务/适配器/持久化/工作流/本地 Playwright/命令/运行时测试
 └─ fixtures/site/   本地静态测试页面
 ```
@@ -172,7 +172,9 @@ PowerShell 与计划任务仍按 0 / 非 0 判定成功失败。
 ## 检索与月度查新（P4）
 
 - `search`：只读单条/批量检索。复用 `BrowserSession`、`LoginService`、`SearchPage`、`SearchService`；一次登录、一次检索页准备、逐条检索；结果行解析（编号/状态/原始文本）与规范化精确匹配在 `rules.py`；单条失败隔离；不触达下单、下载、上传、回写、通知与状态库。
-- `monthly`：读取标准清单（与 search 共用 `load_std_numbers`）与可选历史快照 JSON，调用同一只读检索，按 `rules.compare_monthly_record` 输出结构化差异报告：`new / unchanged / version_changed / status_changed / abolished / reinstated / superseded / not_found / multiple / incomplete / error`。默认不写任何文件，仅显式 `--output` 写出报告；不覆盖历史快照。
+- `monthly`（默认）：按原月度 RPA V1.3 对齐——登录后进入「标准托管 → 托管标准管理」导出 Excel，`services/hosted_excel.py` 筛选列 G 为「作废」的行，对列 H 代替标准号执行只读/正式流程：高级检索（现行+未生效勾选，废止不勾选）→ 数量判定 → 点击服务 → 托管/索取下单或复用索取记录 → 下载 PDF → 飞书知识库归档 → 按源编号更新/新增检索表 → 删除源标准托管记录 → 月度群通知。状态机复用 SQLite 记录与 `workflows/common.py` 分步归档；通知与业务完成独立；支持 dry-run 只读检索、断点续跑、幂等与失败隔离。
+- `monthly --file/--snapshot/--output/--json`（旧只读比对）：读取标准清单与可选历史快照 JSON，调用只读检索并按 `rules.compare_monthly_record` 输出差异报告（`new / unchanged / version_changed / status_changed / abolished / reinstated / superseded / not_found / multiple / incomplete / error`），不写状态数据库。
+- 月度导出 Excel 默认保存到 `paths.monthly_exports`；月度清理保留 31 天（仅本应用导出目录与已归档下载文件，安全范围约束不变）。
 
 ## 异常与恢复汇总
 

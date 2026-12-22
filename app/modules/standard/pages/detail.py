@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame, Locator, Page
 
 from app.adapters.browser import save_download, wait_frame
-from app.core.errors import BusinessError
+from app.core.errors import BusinessError, RecordNotFoundError
 from app.core.logger import get_logger
 from app.modules.standard.models import StandardInfo
+from app.modules.standard.rules import standard_numbers_match
 
 log = get_logger(__name__)
 
@@ -80,6 +82,34 @@ class DetailPage:
             pass
         return infos
 
+    def page_count_for(self, std_no: str) -> int | None:
+        """查找匹配记录的第一条，返回第 6 列「标准页数」；无法解析返回 None。"""
+        main = self._main()
+        try:
+            rows = main.locator("table.listTable tbody tr")
+            for i in range(rows.count()):
+                row = rows.nth(i)
+                if row.locator("td").count() < 8:
+                    continue
+                info_no = row.locator("td:nth-child(3)").inner_text().strip()
+                info_name = (
+                    row.locator("td:nth-child(4)")
+                    .inner_text()
+                    .strip()
+                    .splitlines()[0]
+                    .strip()
+                )
+                if not info_no or not info_name:
+                    continue
+                if not standard_numbers_match(std_no, info_no):
+                    continue
+                text = row.locator("td:nth-child(6)").inner_text().strip()
+                match = re.search(r"\d+", text)
+                return int(match.group()) if match else None
+        except (PlaywrightError, IndexError):
+            return None
+        return None
+
     def wait_ms(self, ms: int) -> None:
         self.page.wait_for_timeout(ms)
 
@@ -95,7 +125,9 @@ class DetailPage:
         try:
             self._download_button().wait_for(state="visible", timeout=timeout_s * 1000)
         except PlaywrightError as exc:
-            raise BusinessError(f"等待「索取下载」出现超时（{timeout_s} 秒）") from exc
+            raise RecordNotFoundError(
+                f"等待「索取下载」出现超时（{timeout_s} 秒）"
+            ) from exc
         log.info("「索取下载」已出现")
 
     def download(self, folder: Path, filename: str) -> Path:

@@ -1,4 +1,8 @@
-"""月度标准查新：只读检索标准清单并与历史快照比对，生成结构化差异报告。"""
+"""月度查新与月度过期只读比对。
+
+默认命令走原月度 RPA 对齐流程（monthly_live.run_monthly）；
+带 --file/--snapshot/--output/--json 时走只读清单快照比对。
+"""
 
 from __future__ import annotations
 

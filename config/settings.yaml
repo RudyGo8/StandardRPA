@@ -17,6 +17,8 @@ feishu:
 
 paths:
   downloads: "downloads"
+  # 月度查新导出的托管标准管理 Excel 存放目录（与原 RPA 的验证码/Excel 目录对应）
+  monthly_exports: "downloads/monthly"
   logs: "logs"
   state_file: ".cache/state.json"
   database: ".cache/state.db"   # SQLite 持久化（运行、需求、事件、归档、断点）
@@ -31,6 +33,13 @@ task:
   hostel_days: 3              # 托管天数，与原 RPA 保持一致
   download_timeout_s: 180     # 等待「索取下载」出现的超时
   record_wait_timeout_s: 60   # 下单后等待索取记录可查询的超时
+
+monthly:
+  # 与原月度 RPA 对齐：导出 Excel/旧文件保留 31 天；下单后最多等 120 秒记录生成
+  cleanup_retention_days: 31
+  excel_download_timeout_s: 120
+  record_wait_timeout_s: 120
+  download_timeout_s: 300
 
 logging:
   format: "text"          # text | json

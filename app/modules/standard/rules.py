@@ -86,6 +86,20 @@ def demand_fingerprint(std_no: str, std_name: str, created: datetime.datetime) -
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def monthly_fingerprint(
+    source_std_no: str, source_std_name: str, replacement_std_no: str
+) -> str:
+    """月度托管行业务指纹：排除 Excel 行号，业务字段变化时重新处理。"""
+    raw = "|".join(
+        (
+            canonical_std_no(source_std_no),
+            source_std_name.strip(),
+            canonical_std_no(replacement_std_no),
+        )
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def classify_search_count(count: int) -> SearchOutcome:
     """根据「服务」按钮数量判定检索结果。"""
     if count == 0:

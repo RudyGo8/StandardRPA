@@ -24,7 +24,7 @@
 
 ## 已采用的优化
 
-- 同一任务复用单个浏览器会话与一次登录态（`search`/`monthly` 批量复用同一检索页与登录）。
+- 同一任务复用单个浏览器会话与一次登录态（`search` 与月度查新批量复用同一检索页与登录）；月度查新用 openpyxl `read_only` 解析导出 Excel，避免整本加载内存。
 - 飞书复用单个 `httpx.Client` / `FeishuClient` 生命周期。
 - 下载文件 SHA-256 在下载后计算一次并持久化，重跑复用校验。
 - `demand_items`/`events`/`file_archives` 增加按 record_id、run_id、status 的索引。

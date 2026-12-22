@@ -68,3 +68,58 @@ class NotificationService:
 
     def login_failed(self) -> SendOutcome:
         return self.send("日常国行标准登录验证码AI识别失败，请重人工执行验证！")
+
+    # ---- 月度查新（文案与原月度 RPA 对齐） ----
+
+    def monthly_login_failed(self) -> SendOutcome:
+        return self.send("外部国行标准登录验证码AI识别失败，请重人工执行验证！")
+
+    def monthly_empty_replacement(self, source_std_no: str) -> SendOutcome:
+        return self.send(
+            f"源标准编号{source_std_no}已作废，代替标准号为空，请注意排查！"
+        )
+
+    def monthly_multiple(self, replacement_std_no: str) -> SendOutcome:
+        return self.send(
+            f"月度标准号为 {replacement_std_no} 标准检索到多个服务，请人工审查执行！"
+        )
+
+    def monthly_not_found(
+        self, source_std_no: str, replacement_std_no: str
+    ) -> SendOutcome:
+        return self.send(
+            f"源标准号{source_std_no}的代替标准号为{replacement_std_no} 标准检索不到，请及时处理"
+        )
+
+    def monthly_unexpected_service(self, replacement_std_no: str) -> SendOutcome:
+        return self.send(
+            f"月度标准号为 {replacement_std_no} 点击服务后未出现预期提示，请人工确认！"
+        )
+
+    def monthly_failed(
+        self, source_std_no: str, replacement_std_no: str, exc: Exception
+    ) -> SendOutcome:
+        return self.send(
+            f"月度标准号{source_std_no}（代替标准号{replacement_std_no}）处理失败：{exc}"
+        )
+
+    def monthly_failed_unexpected(
+        self, source_std_no: str, replacement_std_no: str, exc: Exception
+    ) -> SendOutcome:
+        return self.send(
+            f"月度标准号{source_std_no}（代替标准号{replacement_std_no}）处理异常：{type(exc).__name__}"
+        )
+
+    def monthly_needs_review(
+        self, source_std_no: str, replacement_std_no: str, reason: str
+    ) -> SendOutcome:
+        return self.send(
+            f"月度标准号{source_std_no}（代替标准号{replacement_std_no}）操作结果未确认，请人工核验：{reason}"
+        )
+
+    def monthly_completed(
+        self, source_std_no: str, replacement_std_no: str
+    ) -> SendOutcome:
+        return self.send(
+            f"月度标准查新-源标准号为{source_std_no}的代替标准号{replacement_std_no}检索完成并上传知识库，请及时关注！"
+        )

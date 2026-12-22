@@ -34,9 +34,22 @@ def _run_search(args: argparse.Namespace) -> int:
 
 
 def _run_monthly(args: argparse.Namespace) -> int:
-    from app.modules.standard.workflows.monthly import run_monthly_command
+    if (
+        getattr(args, "input_file", None)
+        or getattr(args, "snapshot", None)
+        or getattr(args, "output", None)
+        or getattr(args, "json", False)
+    ):
+        from app.modules.standard.workflows.monthly import run_monthly_command
 
-    return run_monthly_command(args)
+        return run_monthly_command(args)
+    from app.modules.standard.workflows.monthly_live import run_monthly
+
+    return run_monthly(
+        dry_run=args.dry_run,
+        headless=not args.headful,
+        limit=getattr(args, "limit", None),
+    )
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
@@ -90,13 +103,31 @@ def _add_search(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_monthly(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--file", dest="input_file", required=True, help="标准清单文件（每行一个编号）"
-    )
-    parser.add_argument("--snapshot", help="历史查新快照 JSON（用于识别变化）")
-    parser.add_argument("--output", help="显式指定时写出 JSON 报告到该路径")
-    parser.add_argument("--json", action="store_true", help="以 JSON 输出报告")
     _add_browser_flags(parser)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读：导出清单并检索代替标准，不下单/回写/删除/通知",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        help="仅处理前 N 条作废记录（用于试跑，正式/dry-run 均生效）",
+    )
+    parser.add_argument(
+        "--file",
+        dest="input_file",
+        help="只读比对模式：标准清单文件（每行一个编号）",
+    )
+    parser.add_argument(
+        "--snapshot", help="只读比对模式：历史查新快照 JSON（用于识别变化）"
+    )
+    parser.add_argument(
+        "--output", help="只读比对模式：显式指定时写出 JSON 报告到该路径"
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="只读比对模式：以 JSON 输出报告"
+    )
 
 
 def _add_status(parser: argparse.ArgumentParser) -> None:
@@ -138,7 +169,7 @@ def get_tasks() -> dict[str, TaskSpec]:
         ),
         "monthly": TaskSpec(
             "monthly",
-            "月度标准查新：只读检索并与快照比对",
+            "月度标准查新：托管清单作废标准代替检索、归档回写并删除旧托管记录",
             _run_monthly,
             _add_monthly,
             use_lock=True,

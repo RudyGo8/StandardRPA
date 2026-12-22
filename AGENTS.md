@@ -35,9 +35,9 @@
 | `app/adapters/captcha.py` | 验证码识别（分类重试） |
 | `app/modules/standard/models.py` | 需求、标准信息、检索/归档/通知结果、月度变化等模型 |
 | `app/modules/standard/rules.py` | 规范化/精确匹配/版本与文件身份/需求指纹/检索解析/月度比对/PDF 校验 |
-| `app/modules/standard/pages/` | 登录、检索、购物车、索取记录页面对象（只做交互与提取） |
-| `app/modules/standard/services/` | 需求、登录、检索、下单、下载、归档、回写、通知、状态仓库、清理 |
-| `app/modules/standard/workflows/` | `daily.py` / `search.py` / `monthly.py` 流程编排 |
+| `app/modules/standard/pages/` | 登录、检索、购物车、索取记录、托管标准管理页面对象（只做交互与提取） |
+| `app/modules/standard/services/` | 需求、登录、检索、下单、下载、归档、回写、通知、状态仓库、清理、托管导出 Excel 解析 |
+| `app/modules/standard/workflows/` | `daily.py` / `search.py` / `monthly_live.py`（原月度 RPA 对齐流程）/ `monthly.py`（月度 CLI 与只读快照比对）/ `common.py`（共享阶段、归档、清理） |
 | `tests/` | 自动化测试；`tests/fixtures/site/` 为本地静态测试页面 |
 
 ## 代码风格与可靠性约束
@@ -90,6 +90,7 @@ uv run --no-sync python -m app.main doctor
 # 业务与只读命令
 uv run --no-sync python -m app.main daily [--dry-run] [--headful]
 uv run --no-sync python -m app.main search "GB/T 19994-2026" [--json]
+uv run --no-sync python -m app.main monthly [--dry-run] [--headful]
 uv run --no-sync python -m app.main monthly --file standards.txt [--snapshot snap.json]
 uv run --no-sync python -m app.main status [--failed] [--run-id N] [--json]
 uv run --no-sync python -m app.main cleanup [--dry-run]

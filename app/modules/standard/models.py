@@ -19,6 +19,16 @@ class Demand:
 
 
 @dataclass(frozen=True)
+class HostedStandardRow:
+    """月度查新：托管标准管理导出 Excel 中一条「作废」记录。"""
+
+    row_number: int
+    source_std_no: str
+    source_std_name: str
+    replacement_std_no: str
+
+
+@dataclass(frozen=True)
 class StandardInfo:
     """索取记录中信息网口径的标准编号与中文名称。"""
 

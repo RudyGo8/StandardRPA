@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 
-from app.core.errors import BusinessError
+from app.core.errors import RecordNotFoundError
 from app.core.logger import get_logger
 from app.modules.standard.models import DownloadResult, StandardInfo
 from app.modules.standard.pages.detail import DetailPage
@@ -35,6 +35,10 @@ class DownloadService:
         """按标准编号查询索取记录并下载 PDF，返回信息网编号/名称与保存路径。"""
         self._detail.submit_query(std_no)
         info = self._wait_record(std_no)
+        page_count_for = getattr(self._detail, "page_count_for", None)
+        if page_count_for is not None and page_count_for(std_no) == 0:
+            log.warning("标准「%s」标准页数为 0，暂无可用文件，跳过下载", info.std_no)
+            raise RecordNotFoundError(f"标准「{info.std_no}」标准页数为 0，暂无文件")
         self._detail.wait_download_ready(self._download_timeout_s)
         filename = build_pdf_filename(info)
         path = self._detail.download(self._downloads_dir, filename)
@@ -82,6 +86,6 @@ class DownloadService:
                 )
                 return info
             self._detail.wait_ms(500)
-        raise BusinessError(
+        raise RecordNotFoundError(
             f"索取记录中等待标准「{std_no}」出现超时（{self._record_wait_timeout_s} 秒）"
         )

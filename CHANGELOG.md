@@ -2,6 +2,27 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- 按原八爪鱼月度 RPA「月度AI外部国行标准查新（系统Excel下载 V1.3）」对齐 `monthly` 默认流程：
+  - 新增 `HostedPage`：托管标准管理导出 Excel、按源标准编号查询/勾选/删除并处理原生确认弹窗与核验；
+  - 新增 `hosted_excel.load_abolished_rows`（openpyxl 只读解析导出 Excel，筛选列 G 为「作废」，读取 A/B/H 列）；
+  - 新增 `workflows/monthly_live.py`：作废替代检索、多服务/无结果告警、托管 3 天+索取下单/复用索取记录、下载、飞书知识库归档、按源编号回写检索表、删除旧托管记录、月度通知；
+  - 月度状态机接入 SQLite（任务名隔离、指纹、阶段、待补发通知、文件归档复用、dry-run 只读检索）；
+  - 新增月度配置 `paths.monthly_exports`、`monthly.*`（清理 31 天、导出/记录/下载超时）；`run_daily.ps1 -Command monthly -DryRun` 支持；
+  - 新增共享 `workflows/common.py`（阶段常量、文件哈希、分步归档、清理与月度导出清理）并让 daily 复用；
+  - 飞书回写新增 `WritebackService.record_monthly_result`（源编号查找、替代编号兜底、文本链接仅为代替标准号、新增标准名称为源中文名称）与 `get_completed_item`/待补发通知按任务名过滤；
+  - 新增月度文案通知方法、`RecordNotFoundError` 与 `save_download_suggested`（沿用服务端扩展名）。
+- 新增月度工作流、托管 Excel、飞书回写、通知文案与本地 `HostedPage` 夹具测试（共 204 passed，2 skipped）。
+
+### Changed
+
+- `monthly` 默认执行原月度 RPA 对齐流程；`monthly --file/--snapshot/--output/--json` 保留为旧版只读快照比对。
+- 月度流程完成通知改为在删除旧托管记录成功后发送；检索无结果/索取记录缺失显式按「检索不到」告警；清理遵循项目安全边界（仅清理归属明确内容）。
+- 版本升至 0.6.0，新增 openpyxl 依赖；文档更新 README、AGENTS、架构、业务规则、部署、运维与性能说明。
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

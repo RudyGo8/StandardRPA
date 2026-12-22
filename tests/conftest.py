@@ -19,6 +19,11 @@ _TEST_ENV = {
 for _key, _value in _TEST_ENV.items():
     os.environ.setdefault(_key, _value)
 
+# 测试只使用上面的测试环境变量，禁止读取仓库本地 .env 覆盖它们
+import app.core.config as _config_module  # noqa: E402
+
+_config_module.load_dotenv = lambda *args, **kwargs: False
+
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 

@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from app.core.errors import BusinessError, OutcomeUnknownError
+from app.core.errors import BusinessError, OutcomeUnknownError, RecordNotFoundError
 from app.modules.standard.models import (
     SearchOutcome,
     SendOutcome,
@@ -292,9 +292,11 @@ class FakeDetail:
         responses=None,
         persistent_records=None,
         download_error: Exception | None = None,
+        page_count: int | None = None,
     ) -> None:
         self.responses = list(responses or [])
         self.persistent_records = list(persistent_records or [])
+        self.page_count = page_count
         self.submitted: list[str] = []
         self.ready_timeouts: list[int] = []
         self.download_calls: list[tuple] = []
@@ -310,6 +312,9 @@ class FakeDetail:
 
     def wait_ms(self, ms):
         time.sleep(0.001)
+
+    def page_count_for(self, std_no):
+        return self.page_count
 
     def wait_download_ready(self, timeout_s):
         self.ready_timeouts.append(timeout_s)
@@ -372,6 +377,17 @@ def test_download_service_下载失败抛错(tmp_path):
     )
     with pytest.raises(BusinessError, match="下载失败"):
         service.fetch("GB/T 19994-2026")
+
+
+def test_download_service_标准页数为0视为无文件(tmp_path):
+    info = StandardInfo("JB/T 8828-2025", "切削加工件 通用技术要求")
+    detail = FakeDetail(responses=[[info]], page_count=0)
+    service = DownloadService(
+        detail, tmp_path, record_wait_timeout_s=1, download_timeout_s=180
+    )
+    with pytest.raises(RecordNotFoundError, match="标准页数为 0"):
+        service.fetch("JB/T 8828-2025")
+    assert detail.ready_timeouts == []
 
 
 def test_download_service_find_record_核验记录(tmp_path):

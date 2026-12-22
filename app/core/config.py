@@ -16,7 +16,8 @@ class Settings:
     """全局配置。密钥只从环境变量读，不允许写进 yaml 或代码。"""
 
     def __init__(self) -> None:
-        load_dotenv(ROOT / ".env")
+        # 以 .env 为准：避免系统/父进程遗留的旧环境变量覆盖当前项目配置
+        load_dotenv(ROOT / ".env", override=True)
         try:
             raw = yaml.safe_load(
                 (ROOT / "config" / "settings.yaml").read_text(encoding="utf-8")
@@ -38,6 +39,7 @@ class Settings:
         paths = raw["paths"]
         browser = raw["browser"]
         task = raw["task"]
+        monthly_cfg = raw.get("monthly") or {}
         cleanup = raw.get("cleanup") or {}
         logging_cfg = raw.get("logging") or {}
         artifacts_cfg = raw.get("artifacts") or {}
@@ -65,6 +67,9 @@ class Settings:
 
         # 路径
         self.downloads_dir: Path = self._path(paths["downloads"])
+        self.monthly_exports_dir: Path = self._path(
+            paths.get("monthly_exports", "downloads/monthly")
+        )
         self.logs_dir: Path = self._path(paths["logs"])
         self.state_file: Path = self._path(paths["state_file"])
         self.database_path: Path = self._path(paths.get("database", ".cache/state.db"))
@@ -86,6 +91,27 @@ class Settings:
             or self.record_wait_timeout_s <= 0
         ):
             raise RuntimeError("task 超时/托管天数配置必须大于 0")
+
+        # 月度查新
+        self.monthly_cleanup_retention_days: int = int(
+            monthly_cfg.get("cleanup_retention_days", 31)
+        )
+        self.monthly_excel_download_timeout_s: int = int(
+            monthly_cfg.get("excel_download_timeout_s", 120)
+        )
+        self.monthly_record_wait_timeout_s: int = int(
+            monthly_cfg.get("record_wait_timeout_s", 120)
+        )
+        self.monthly_download_timeout_s: int = int(
+            monthly_cfg.get("download_timeout_s", 300)
+        )
+        if (
+            self.monthly_cleanup_retention_days < 0
+            or self.monthly_excel_download_timeout_s <= 0
+            or self.monthly_record_wait_timeout_s <= 0
+            or self.monthly_download_timeout_s <= 0
+        ):
+            raise RuntimeError("monthly 保留天数不能为负，超时配置必须大于 0")
 
         # 日志与异常现场
         self.logging_format: str = str(logging_cfg.get("format", "text")).lower()

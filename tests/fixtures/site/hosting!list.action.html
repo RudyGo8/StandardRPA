@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+  <div class="listBar">
+    <h1><a href="#" onclick="exportFile();return false;">导出Excel</a></h1>
+  </div>
+  <div class="operateBar">
+    <label class="searchText">查找:<input name="pager.keyword"></label>
+    <input id="searchButton" type="button" value="搜 索" onclick="doSearch()">
+    <input class="deleteButton" type="button" value="删 除" onclick="doDelete()">
+  </div>
+  <table class="listTable">
+    <tbody>
+      <tr>
+        <td><input type="checkbox"></td><td>1</td>
+        <td><a>GB/T 100-2000</a></td><td>旧标准名称</td><td>作废</td>
+      </tr>
+      <tr>
+        <td><input type="checkbox"></td><td>2</td>
+        <td><a>GB/T 100-2020</a></td><td>新标准名称</td><td>现行</td>
+      </tr>
+    </tbody>
+  </table>
+  <script>
+    function exportFile() {
+      const blob = new Blob(["dummy-xlsx"], {type: "application/octet-stream"});
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "托管信息.xlsx";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    function doSearch() {
+      const kw = document.querySelector('input[name="pager.keyword"]').value.trim();
+      document.querySelectorAll("table.listTable tbody tr").forEach(function (tr) {
+        const a = tr.querySelector("a");
+        const match = !kw || (a && a.textContent.trim() === kw);
+        tr.style.display = match ? "" : "none";
+      });
+    }
+    function doDelete() {
+      const checked = Array.from(
+        document.querySelectorAll("table.listTable tbody input[type=checkbox]")
+      ).filter(function (c) { return c.checked; });
+      if (confirm("确定删除吗？")) {
+        alert("删除成功");
+        checked.forEach(function (c) { c.closest("tr").remove(); });
+      }
+    }
+  </script>
+</body>
+</html>

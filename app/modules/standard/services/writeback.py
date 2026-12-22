@@ -80,6 +80,30 @@ class WritebackService:
             self._bitable.create_record(self._library_table, fields)
             log.info("标准检索表已新增: %s", std_no)
 
+    def record_monthly_result(
+        self,
+        source_std_no: str,
+        source_std_name: str,
+        replacement_std_no: str,
+        wiki_url: str,
+    ) -> None:
+        """月度查新回写检索表：按源编号查找，更新为新标准或新增记录。
+
+        原月度 RPA 口径：文本链接文本仅为代替标准号；新增时标准名称填源标准中文名称。
+        """
+        fields: dict = {
+            LIBRARY_STD_NO: replacement_std_no,
+            LIBRARY_LINK: {"text": replacement_std_no, "link": wiki_url},
+        }
+        record_id = self._find_library_record_id(source_std_no, replacement_std_no)
+        if record_id is not None:
+            self._bitable.update_record(self._library_table, record_id, fields)
+            log.info("月度标准检索表已更新: record_id=%s", record_id)
+        else:
+            fields[LIBRARY_STD_NAME] = source_std_name
+            self._bitable.create_record(self._library_table, fields)
+            log.info("月度标准检索表已新增: %s", replacement_std_no)
+
     def mark_done(self, record_id: str, std_no: str, std_name: str) -> None:
         """回写需求表：标准编号/名称用信息网口径，并标记是否完成。"""
         self._bitable.update_record(

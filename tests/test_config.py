@@ -61,3 +61,8 @@ def test_settings_包含新增配置项():
     assert cfg.logging_retention_days == 30
     assert cfg.artifacts_enabled is True
     assert cfg.artifacts_save_html is False
+    assert cfg.monthly_exports_dir.name == "monthly"
+    assert cfg.monthly_cleanup_retention_days == 31
+    assert cfg.monthly_excel_download_timeout_s == 120
+    assert cfg.monthly_record_wait_timeout_s == 120
+    assert cfg.monthly_download_timeout_s == 300

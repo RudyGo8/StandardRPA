@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -35,10 +33,9 @@ from app.modules.standard.rules import (
     demand_fingerprint,
     normalize_std_no,
     standard_version,
-    validate_pdf_for_archive,
 )
 from app.modules.standard.services.archive import ArchiveService
-from app.modules.standard.services.cleanup import CleanupReport, CleanupService
+from app.modules.standard.services.cleanup import CleanupReport
 from app.modules.standard.services.demands import DemandService
 from app.modules.standard.services.download import DownloadService
 from app.modules.standard.services.login import LoginService
@@ -52,38 +49,27 @@ from app.modules.standard.services.state import (
     now_iso,
 )
 from app.modules.standard.services.writeback import WritebackService
+from app.modules.standard.workflows.common import (
+    ARCHIVE_STATUSES,
+    STAGE_ARCHIVED,
+    STAGE_DONE,
+    STAGE_DOWNLOADED,
+    STAGE_DOWNLOADING,
+    STAGE_NEW,
+    STAGE_ORDERED,
+    STAGE_ORDERING,
+    STAGE_WRITING,
+    STAGE_WRITTEN,
+    archive_pdf_stepwise,
+    file_valid,
+    run_cleanup_task,
+    sha256_file,
+)
 
 log = get_logger(__name__)
 
 # 核验不确定下单结果时，等待索取记录出现的超时（秒）
 VERIFY_ORDER_TIMEOUT_S = 5
-
-STAGE_NEW = "new"
-STAGE_ORDERING = "ordering"
-STAGE_ORDERED = "ordered"
-STAGE_DOWNLOADING = "downloading"
-STAGE_DOWNLOADED = "downloaded"
-STAGE_ARCHIVING = "archiving"
-STAGE_ARCHIVED = "archived"
-STAGE_WRITING = "writing"
-STAGE_WRITTEN = "written"
-STAGE_DONE = "done"
-
-_ARCHIVE_STATUSES = ("downloaded", "archiving", "moving", "archived")
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _file_valid(path: Path, expected_sha: str) -> bool:
-    if not path.is_file() or path.stat().st_size <= 0:
-        return False
-    return not expected_sha or _sha256(path) == expected_sha
 
 
 class DailyWorkflow:
@@ -337,7 +323,7 @@ class DailyWorkflow:
         wiki_url = ""
         if (
             archive is not None
-            and archive.status in _ARCHIVE_STATUSES
+            and archive.status in ARCHIVE_STATUSES
             and archive.resolved_std_no
             and archive.resolved_std_name
         ):
@@ -487,7 +473,7 @@ class DailyWorkflow:
                 and archive.local_path
                 and archive.resolved_std_no
                 and archive.resolved_std_name
-                and _file_valid(Path(archive.local_path), archive.sha256)
+                and file_valid(Path(archive.local_path), archive.sha256)
             ):
                 path = Path(archive.local_path)
                 if info is None:
@@ -513,7 +499,7 @@ class DailyWorkflow:
                     resolved_std_name=info.std_name,
                     file_name=path.name,
                     local_path=str(path),
-                    sha256=_sha256(path),
+                    sha256=sha256_file(path),
                     file_size=path.stat().st_size,
                     status="downloaded",
                     wiki_url="",
@@ -601,159 +587,10 @@ class DailyWorkflow:
         path: Path | None,
     ) -> ArchiveResult:
         """分步归档并持久化远端唯一标识；结果不确定时抛 OutcomeUnknownError。"""
-        state = self._state
-        assert state is not None
-
-        def persist(current: StoredArchive) -> StoredArchive:
-            updated = replace(current, updated_at=now_iso())
-            state.save_archive(updated)
-            return updated
-
-        current = archive
-        if current.wiki_url:
-            return ArchiveResult(
-                current.wiki_url, current.wiki_node_token, current.upload_folder_token
-            )
-
-        # 旧版/缺少唯一标识的不确定状态：按文件名核验知识库，无法核验则待人工
-        if current.status == "archiving" and not (
-            current.upload_folder_token
-            or current.uploaded_file_token
-            or current.wiki_task_id
-        ):
-            state.record_event(run_id, record_id, "verify_archive_start")
-            existing = self._archive.find_existing(current.file_name)
-            if existing is None:
-                raise OutcomeUnknownError("归档结果无法确认：缺少远端唯一标识")
-            current = persist(
-                replace(
-                    current,
-                    status="archived",
-                    wiki_url=existing.wiki_url,
-                    wiki_node_token=existing.node_token,
-                    archived_at=now_iso(),
-                )
-            )
-            state.advance_item(
-                run_id,
-                record_id,
-                STAGE_ARCHIVED,
-                event_type="archive_verified",
-                message=existing.node_token,
-                wiki_url=existing.wiki_url,
-            )
-            return existing
-
-        # 步骤 1：进入归档中状态
-        if current.status == "downloaded":
-            if path is not None:
-                validate_pdf_for_archive(path)
-            current = persist(replace(current, status="archiving"))
-            state.advance_item(
-                run_id, record_id, STAGE_ARCHIVING, event_type="archiving"
-            )
-
-        # 步骤 2：确保临时上传文件夹 token 已持久化
-        if not current.upload_folder_token:
-            folder_token = self._archive.create_folder()
-            current = persist(replace(current, upload_folder_token=folder_token))
-            state.advance_item(
-                run_id,
-                record_id,
-                STAGE_ARCHIVING,
-                event_type="folder_created",
-                message=folder_token,
-            )
-
-        # 步骤 3：确保文件已上传（优先用本应用创建的临时文件夹内唯一标识核验）
-        if not current.uploaded_file_token:
-            existing_file = self._archive.find_uploaded_file(
-                current.upload_folder_token, current.file_name
-            )
-            if existing_file:
-                current = persist(replace(current, uploaded_file_token=existing_file))
-                state.advance_item(
-                    run_id,
-                    record_id,
-                    STAGE_ARCHIVING,
-                    event_type="upload_verified",
-                    message=existing_file,
-                )
-            else:
-                if path is None:
-                    path = Path(current.local_path)
-                if not path.is_file():
-                    raise BusinessError(f"缺少本地 PDF 文件: {current.file_name}")
-                validate_pdf_for_archive(path)
-                file_token = self._archive.upload(path, current.upload_folder_token)
-                current = persist(replace(current, uploaded_file_token=file_token))
-                state.advance_item(
-                    run_id,
-                    record_id,
-                    STAGE_ARCHIVING,
-                    event_type="uploaded",
-                    message=file_token,
-                )
-
-        # 步骤 4：发起移动任务；结果未知时先按文件名核验，禁止盲目重试
-        if current.status != "moving":
-            current = persist(replace(current, status="moving", wiki_task_id=""))
-            state.advance_item(run_id, record_id, STAGE_ARCHIVING, event_type="moving")
-            task_id = self._archive.move(current.uploaded_file_token)
-            current = persist(replace(current, wiki_task_id=task_id))
-            state.advance_item(
-                run_id,
-                record_id,
-                STAGE_ARCHIVING,
-                event_type="move_started",
-                message=task_id,
-            )
-        elif not current.wiki_task_id:
-            state.record_event(run_id, record_id, "verify_archive_start")
-            existing = self._archive.find_existing(current.file_name)
-            if existing is None:
-                raise OutcomeUnknownError("知识库移动结果无法确认，请人工核验")
-            current = persist(
-                replace(
-                    current,
-                    status="archived",
-                    wiki_url=existing.wiki_url,
-                    wiki_node_token=existing.node_token,
-                    archived_at=now_iso(),
-                )
-            )
-            state.advance_item(
-                run_id,
-                record_id,
-                STAGE_ARCHIVED,
-                event_type="archive_verified",
-                message=existing.node_token,
-                wiki_url=existing.wiki_url,
-            )
-            return existing
-
-        # 步骤 5：等待迁移任务结果并落盘归档链接
-        result = self._archive.wait_move(
-            current.wiki_task_id, current.upload_folder_token
+        assert self._state is not None
+        return archive_pdf_stepwise(
+            self._archive, self._state, run_id, record_id, archive, path
         )
-        current = persist(
-            replace(
-                current,
-                status="archived",
-                wiki_url=result.wiki_url,
-                wiki_node_token=result.node_token,
-                archived_at=now_iso(),
-            )
-        )
-        state.advance_item(
-            run_id,
-            record_id,
-            STAGE_ARCHIVED,
-            event_type="archived",
-            message=result.node_token,
-            wiki_url=result.wiki_url,
-        )
-        return result
 
     def _send_completed(
         self,
@@ -843,32 +680,7 @@ def retry_pending_notifications(
 
 
 def _run_cleanup(cfg: Settings, state: RunStateStore, wiki) -> CleanupReport:
-    if not cfg.cleanup_enabled:
-        return CleanupReport()
-    service = CleanupService(
-        state,
-        wiki,
-        downloads_dir=cfg.downloads_dir,
-        retention_days=cfg.cleanup_retention_days,
-        remote_temp_folders=cfg.cleanup_remote_temp_folders,
-    )
-    try:
-        report = service.run()
-        if (
-            report.local_deleted
-            or report.folders_deleted
-            or report.folders_skipped_nonempty
-        ):
-            log.info(
-                "清理完成: 本地文件 %d 个，飞书临时文件夹 %d 个（非空跳过 %d 个）",
-                report.local_deleted,
-                report.folders_deleted,
-                report.folders_skipped_nonempty,
-            )
-        return report
-    except Exception:
-        log.warning("清理任务执行失败", exc_info=True)
-        return CleanupReport()
+    return run_cleanup_task(cfg, state, wiki)
 
 
 def _finish_run_failed(state: RunStateStore | None, run_id: int | None) -> None:

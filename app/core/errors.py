@@ -9,6 +9,10 @@ class BusinessError(AppError):
     """业务错误：页面结构不符、数据不合法等，不重试。"""
 
 
+class RecordNotFoundError(BusinessError):
+    """索取记录中未找到目标标准（下单后等待记录超时）。"""
+
+
 class LoginError(AppError):
     """登录失败（重试后仍未登录成功）。"""
 

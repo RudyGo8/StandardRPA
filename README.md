@@ -1,6 +1,6 @@
 # StandardRPA 标准查新自动化
 
-轻量级外部标准查新与 RPA 执行工具，替代原有八爪鱼 RPA：从飞书多维表格读取查新需求，登录标准网站完成检索、下单、下载 PDF，归档到飞书知识库并回写需求表与标准检索表。按需启动，执行完立即退出；单机运行，无 Web 服务/外部数据库/常驻进程。
+轻量级外部标准查新与 RPA 执行工具，替代原有八爪鱼 RPA：支持日常查新（飞书需求表监控触发）与月度查新（托管标准 Excel 作废替代处理），登录标准网站完成检索、下单、下载 PDF，归档到飞书知识库并回写多维表格。按需启动，执行完立即退出；单机运行，无 Web 服务/外部数据库/常驻进程。
 
 ## 技术栈
 
@@ -26,9 +26,9 @@ app/
 └─ modules/standard/                # 标准查新业务模块
    ├─ models.py                     # 需求、标准信息、检索/归档/月度结果模型
    ├─ rules.py                      # 规范化、精确匹配、指纹、检索解析、月度比对、校验
-   ├─ pages/                        # 登录、检索、购物车、索取记录页面对象
-   ├─ services/                     # 需求、登录、检索、下单、下载、归档、回写、通知、状态、清理
-   └─ workflows/                    # daily / search / monthly 流程编排
+   ├─ pages/                        # 登录、检索、购物车、索取记录、托管标准管理页面对象
+   ├─ services/                     # 需求、登录、检索、下单、下载、归档、回写、通知、状态、清理、托管 Excel 解析
+   └─ workflows/                    # daily / search / monthly（含 common 共享归档/清理）
 tests/                              # 自动化测试（Mock + 本地静态页面 + 临时 SQLite）
 └─ fixtures/site/                   # 本地静态测试页面
 config/settings.yaml                # 业务配置（URL、表格、路径、日志、现场、清理）
@@ -58,7 +58,7 @@ uv run --no-sync python -m app.main daily --dry-run
 | --- | --- |
 | `daily` | 日常查新：拉取需求 → 登录 → 检索 → 下单 → 下载 → 归档 → 回写；`--headful` / `--dry-run` |
 | `search` | 单条/批量只读检索：`<标准编号>` 或 `--file 文件`，可选 `--json` / `--headful`；不下单、不下载、不上传、不回写、不通知 |
-| `monthly` | 月度只读查新：`--file 清单 --snapshot 快照.json`，可选 `--output 报告.json` / `--json`；输出变化分类 |
+| `monthly` | 月度查新（默认按原月度 RPA V1.3 对齐）：导出托管标准 Excel → 筛选作废 → 代替标准检索 → 下单/下载 → 知识库归档 → 回写检索表 → 删除旧托管记录 → 群通知；`--headful` / `--dry-run`。带 `--file` 时走只读清单快照比对（可选 `--snapshot` / `--output` / `--json`） |
 | `doctor` | 离线环境自检（Python/依赖/环境变量名/Chromium/目录/SQLite/磁盘/锁）；`--json` |
 | `status` | 只读查询运行状态：`--run-id N` / `--failed` / `--limit N` / `--json` |
 | `cleanup` | 清理已归档文件与临时文件夹：`--dry-run` 预览 / `--json`；远端默认关闭 |
@@ -69,6 +69,7 @@ uv run --no-sync python -m app.main daily --dry-run
 uv run --no-sync python -m app.main daily
 uv run --no-sync python -m app.main daily --dry-run
 uv run --no-sync python -m app.main search "GB/T 19994-2026" --json
+uv run --no-sync python -m app.main monthly --dry-run
 uv run --no-sync python -m app.main status --failed
 ```
 
@@ -84,11 +85,12 @@ uv run --no-sync python -m app.main status --failed
 | `feishu.app_token` / `table_demand` / `table_library` | 多维表格与两张表 ID |
 | `feishu.wiki_space_id` / `wiki_parent_token` / `wiki_base_url` | 知识库归档目标 |
 | `feishu.upload_folder_name` | 云盘临时上传文件夹名称（每次上传新建） |
-| `paths.downloads` / `logs` / `state_file` | 下载、日志、Playwright 登录态路径 |
+| `paths.downloads` / `monthly_exports` / `logs` / `state_file` | PDF 下载、月度托管导出 Excel、日志、Playwright 登录态路径 |
 | `paths.database` | SQLite 状态数据库，默认 `.cache/state.db` |
 | `browser.headless` / `slow_mo_ms` | 浏览器模式与慢动作调试 |
 | `browser.ignore_https_errors` | 默认 `false`（开启 HTTPS 证书校验），仅证书异常站点显式开启 |
 | `task.hostel_days` / `download_timeout_s` / `record_wait_timeout_s` | 托管天数与等待超时 |
+| `monthly.cleanup_retention_days` / `excel_download_timeout_s` / `record_wait_timeout_s` / `download_timeout_s` | 月度清理保留天数（31）与导出/索取记录/下载超时 |
 | `logging.format` | `text`（默认）或 `json` |
 | `logging.retention_days` | `logs/YYYYMMDD.log` 保留天数，默认 30 |
 | `artifacts.enabled` / `dir` / `retention_days` / `save_html` | 失败现场截图与脱敏元数据（登录页不采集） |
@@ -121,7 +123,7 @@ uv run --no-sync python -m app.main status --failed
 
 - Python 日志：`logs\YYYYMMDD.log`（结构化字段可 JSON）；启动脚本日志：`logs\run_daily.log`
 - 失败现场：`logs\artifacts\YYYYMMDD\`
-- PDF：`downloads\`
+- PDF：`downloads\`；月度托管导出 Excel：`downloads\monthly\`
 - 登录态/锁：`.cache\state.json`、`.cache\daily.lock`
 - 状态数据库：`.cache\state.db`；默认备份：`backups\`
 

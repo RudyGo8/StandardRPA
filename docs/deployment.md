@@ -130,7 +130,7 @@ uv run --no-sync python -m app.main daily --headful
 uv run --no-sync python -m app.main daily --dry-run
 ```
 
-新增运维/只读命令：`search`（单条/批量只读检索）、`monthly`（只读快照比对）、`doctor`（离线自检）、`status`（运行状态查询）、`cleanup`（清理预览/执行）、`backup`/`restore`（数据库备份恢复）。参数见 `python -m app.main --help` 或 [operations.md](operations.md)。
+新增命令：`search`（单条/批量只读检索）、`monthly`（默认按原月度 RPA 对齐执行托管清单作废替代流程；带 `--file` 时为只读快照比对）、`doctor`（离线自检）、`status`（运行状态查询）、`cleanup`（清理预览/执行）、`backup`/`restore`（数据库备份恢复）。参数见 `python -m app.main --help` 或 [operations.md](operations.md)。月度任务可通过任务计划调用 `scripts/run_daily.ps1 -Command monthly`（建议每月 1 日），首次上线前先执行 `monthly --dry-run` 核对清单与检索结果。
 
 ## 4. 注册定时任务
 

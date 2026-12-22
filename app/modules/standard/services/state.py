@@ -164,14 +164,16 @@ class RunStateStore:
             notify_state=row["notify_state"],
         )
 
-    def ensure_item(
+    def ensure_record(
         self,
         run_id: int,
-        demand: Demand,
+        record_id: str,
+        std_no: str,
         std_no_normalized: str,
+        std_name: str,
         fingerprint: str = "",
     ) -> StoredItem:
-        """为本次运行建立需求条目；业务字段指纹变化时重置该条目的处理状态。"""
+        """为本次运行建立条目；业务字段指纹变化时重置该条目的处理状态。"""
         self._db.conn.execute(
             """
             INSERT INTO demand_items
@@ -182,30 +184,30 @@ class RunStateStore:
             """,
             (
                 run_id,
-                demand.record_id,
-                demand.std_no,
+                record_id,
+                std_no,
                 std_no_normalized,
-                demand.std_name,
+                std_name,
                 fingerprint,
                 now_iso(),
             ),
         )
         self._db.conn.commit()
-        item = self.get_item(run_id, demand.record_id)
+        item = self.get_item(run_id, record_id)
         assert item is not None
         if fingerprint and item.fingerprint == "":
             # 旧版本数据库升级：补写指纹但不重置既有进度
-            self.update_item(run_id, demand.record_id, fingerprint=fingerprint)
-            item = self.get_item(run_id, demand.record_id)
+            self.update_item(run_id, record_id, fingerprint=fingerprint)
+            item = self.get_item(run_id, record_id)
             assert item is not None
         elif fingerprint and item.fingerprint != fingerprint:
             # 同一 record_id 业务内容发生变化：重置处理状态，避免误跳过
             self.update_item(
                 run_id,
-                demand.record_id,
-                std_no=demand.std_no,
+                record_id,
+                std_no=std_no,
                 std_no_normalized=std_no_normalized,
-                std_name=demand.std_name,
+                std_name=std_name,
                 fingerprint=fingerprint,
                 status="pending",
                 stage="new",
@@ -217,9 +219,26 @@ class RunStateStore:
                 info_std_name="",
                 wiki_url="",
             )
-            item = self.get_item(run_id, demand.record_id)
+            item = self.get_item(run_id, record_id)
             assert item is not None
         return item
+
+    def ensure_item(
+        self,
+        run_id: int,
+        demand: Demand,
+        std_no_normalized: str,
+        fingerprint: str = "",
+    ) -> StoredItem:
+        """为本次运行建立需求条目；业务字段指纹变化时重置该条目的处理状态。"""
+        return self.ensure_record(
+            run_id,
+            demand.record_id,
+            demand.std_no,
+            std_no_normalized,
+            demand.std_name,
+            fingerprint,
+        )
 
     def get_item(self, run_id: int, record_id: str) -> StoredItem | None:
         row = self._db.conn.execute(
@@ -289,23 +308,43 @@ class RunStateStore:
                 )
 
     def get_completed_item(
-        self, record_id: str, fingerprint: str | None = None
+        self,
+        record_id: str,
+        fingerprint: str | None = None,
+        task_name: str | None = None,
     ) -> StoredItem | None:
-        """按 record_id（可选匹配业务指纹）查找业务已完成的需求条目。"""
-        sql = "SELECT * FROM demand_items WHERE record_id = ? AND business_done = 1"
-        params: list = [record_id]
+        """按 record_id（可选匹配业务指纹/任务名）查找业务已完成的条目。"""
+        if task_name is None:
+            sql = "SELECT * FROM demand_items WHERE record_id = ? AND business_done = 1"
+            params: list = [record_id]
+        else:
+            sql = (
+                "SELECT d.* FROM demand_items d "
+                "JOIN runs r ON r.id = d.run_id "
+                "WHERE d.record_id = ? AND d.business_done = 1 "
+                "AND r.task_name = ?"
+            )
+            params = [record_id, task_name]
         if fingerprint is not None:
-            sql += " AND fingerprint = ?"
+            sql += (
+                " AND fingerprint = ?"
+                if task_name is None
+                else " AND d.fingerprint = ?"
+            )
             params.append(fingerprint)
-        sql += " ORDER BY id DESC LIMIT 1"
+        sql += (
+            " ORDER BY id DESC LIMIT 1"
+            if task_name is None
+            else " ORDER BY d.id DESC LIMIT 1"
+        )
         row = self._db.conn.execute(sql, params).fetchone()
         return self._row_to_item(row) if row is not None else None
 
-    def pending_notifications(self) -> list[StoredItem]:
+    def pending_notifications(self, task_name: str | None = None) -> list[StoredItem]:
         """业务已完成、完成通知未送达且结果不是 unknown 的需求。"""
-        rows = self._db.conn.execute(
-            """
-            SELECT * FROM demand_items d
+        sql = """
+            SELECT d.* FROM demand_items d
+            JOIN runs r ON r.id = d.run_id
             WHERE d.business_done = 1
               AND d.notified = 0
               AND d.notify_state != 'unknown'
@@ -314,16 +353,22 @@ class RunStateStore:
                   WHERE d2.record_id = d.record_id
                     AND d2.fingerprint = d.fingerprint
               )
-            ORDER BY d.id
-            """
-        ).fetchall()
+        """
+        params: list = []
+        if task_name is not None:
+            sql += " AND r.task_name = ?"
+            params.append(task_name)
+        sql += " ORDER BY d.id"
+        rows = self._db.conn.execute(sql, params).fetchall()
         return [self._row_to_item(row) for row in rows]
 
-    def pending_notification_items(self) -> list[StoredItem]:
+    def pending_notification_items(
+        self, task_name: str | None = None
+    ) -> list[StoredItem]:
         """所有完成通知未送达的需求（含 unknown，用于状态查询）。"""
-        rows = self._db.conn.execute(
-            """
-            SELECT * FROM demand_items d
+        sql = """
+            SELECT d.* FROM demand_items d
+            JOIN runs r ON r.id = d.run_id
             WHERE d.business_done = 1
               AND d.notified = 0
               AND d.id = (
@@ -331,9 +376,13 @@ class RunStateStore:
                   WHERE d2.record_id = d.record_id
                     AND d2.fingerprint = d.fingerprint
               )
-            ORDER BY d.id
-            """
-        ).fetchall()
+        """
+        params: list = []
+        if task_name is not None:
+            sql += " AND r.task_name = ?"
+            params.append(task_name)
+        sql += " ORDER BY d.id"
+        rows = self._db.conn.execute(sql, params).fetchall()
         return [self._row_to_item(row) for row in rows]
 
     def is_notified(self, record_id: str, fingerprint: str | None = None) -> bool:

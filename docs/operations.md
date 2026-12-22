@@ -14,7 +14,12 @@ uv run --no-sync python -m app.main daily --headful --dry-run
 uv run --no-sync python -m app.main search "GB/T 19994-2026"
 uv run --no-sync python -m app.main search --file .\standards.txt --json
 
-# 月度只读查新（与历史快照比对）
+# 月度查新（原月度 RPA 对齐：导出托管清单 → 作废标准替代处理）
+uv run --no-sync python -m app.main monthly
+uv run --no-sync python -m app.main monthly --dry-run
+uv run --no-sync python -m app.main monthly --headful --dry-run
+
+# 月度过期只读快照比对（可选）
 uv run --no-sync python -m app.main monthly --file .\standards.txt --snapshot .\snapshot.json
 uv run --no-sync python -m app.main monthly --file .\standards.txt --output .\report.json --json
 
@@ -36,6 +41,8 @@ PowerShell 包装脚本（UTF-8 BOM，支持含空格/中文路径）：
 ```powershell
 .\scripts\run_daily.ps1 -DryRun
 .\scripts\run_daily.ps1 -Command search -InputFile .\standards.txt -Json
+.\scripts\run_daily.ps1 -Command monthly
+.\scripts\run_daily.ps1 -Command monthly -DryRun
 .\scripts\run_daily.ps1 -Command monthly -InputFile .\standards.txt -Snapshot .\snapshot.json
 .\scripts\run_daily.ps1 -Command doctor
 .\scripts\run_daily.ps1 -Command status -Json
@@ -43,6 +50,23 @@ PowerShell 包装脚本（UTF-8 BOM，支持含空格/中文路径）：
 .\scripts\backup_db.ps1
 .\scripts\setup.ps1
 ```
+
+## 1.1 月度查新流程（原月度 RPA V1.3 对齐）
+
+`monthly` 默认执行：
+
+1. 登录标准信息网，进入「标准托管 → 托管标准管理」，导出托管标准 Excel 到 `paths.monthly_exports`（文件名 `托管信息yyyyMMdd_HH_mm_ss.xlsx`）。
+2. 解析 Excel（第 2 行起）：仅处理列 G 为「作废」的行，取 A 源标准编号、B 源中文名称、H 代替标准号。
+3. H 为空：发送群告警「源标准编号X已作废，代替标准号为空，请注意排查！」，跳过并保留原托管记录。
+4. 用 H 做高级检索（现行/未生效勾选、废止不勾选）：多服务告警并跳过；无结果/索取记录未找到发送「源标准号X的代替标准号为Y 标准检索不到，请及时处理」。
+5. 单服务点击「服务」后：已加入购物车则托管 3 天 + 索取下单；已在索取列表则直接进入索取记录；之后查询记录、等待下载 PDF（文件名 = 信息网编号 `/` 替换为 `_` + 名称 + `.pdf`）。
+6. 上传 PDF 到飞书云盘临时文件夹并移动到知识库父节点；按源标准编号更新检索表为新编号/文本链接，未命中则按新编号兜底查找，仍无则新增（标准名称写源中文名称）。
+7. 回写完成后进入托管标准管理按源标准编号查询、勾选并删除原托管记录（自动确认弹窗并核验记录已消失）。
+8. 删除成功后发送「月度标准查新-源标准号为X的代替标准号Y检索完成并上传知识库，请及时关注！」；通知失败只影响 `notified/notify_state`，不改变业务成功。
+
+清理：月度正式运行开始时清理超过 31 天的已归档本地文件、记录在案的飞书空临时文件夹（远端开关默认关闭）以及 `paths.monthly_exports` 下超期导出文件；未知文件不删除。
+
+dry-run：只登录、导出并解析 Excel、对 H 做只读检索判断，不下单/下载/上传/回写/删除/发通知，不写状态数据库。
 
 ## 2. 状态查询
 

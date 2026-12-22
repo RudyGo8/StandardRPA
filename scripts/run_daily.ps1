@@ -8,7 +8,7 @@ param(
     [ValidateSet("daily", "monthly", "search", "doctor", "status", "cleanup", "backup")]
     [string]$Command = "daily",
     [switch]$Headful,   # 有头模式，便于观察浏览器和调试页面定位
-    [switch]$DryRun,    # daily: 只查流程不下单；cleanup: 仅预览
+    [switch]$DryRun,    # daily/monthly: 只查流程不下单；cleanup: 仅预览
     [string]$InputFile = "",   # search/monthly: 标准编号文件
     [string]$Snapshot = "",    # monthly: 历史快照 JSON
     [string]$Output = "",      # monthly/backup: 输出路径
@@ -67,6 +67,7 @@ if ($Command -eq "daily") {
     if ($InputFile -ne "") { $uvArgs += @("--file", $InputFile) }
     if ($Snapshot -ne "") { $uvArgs += @("--snapshot", $Snapshot) }
     if ($Output -ne "") { $uvArgs += @("--output", $Output) }
+    if ($DryRun) { $uvArgs += "--dry-run"; $modeParts += "dry-run" }
     if ($Headful) { $uvArgs += "--headful"; $modeParts += "headful" }
     if ($Json) { $uvArgs += "--json"; $modeParts += "json" }
 } elseif ($Command -eq "cleanup") {

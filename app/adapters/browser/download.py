@@ -41,14 +41,8 @@ def sanitize_filename(filename: str, max_length: int = 120) -> str:
     return result or "download"
 
 
-def save_download(
-    page: Page,
-    locator: Locator,
-    folder: Path,
-    filename: str,
-    timeout_ms: int = 300_000,
-) -> Path:
-    """点击 locator 触发下载，原子保存到 folder/filename，返回最终路径。"""
+def _save_download_object(download, folder: Path, filename: str) -> Path:
+    """把 Playwright Download 原子保存为 folder/filename，返回最终路径。"""
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / sanitize_filename(filename)
     try:
@@ -57,10 +51,8 @@ def save_download(
         raise BusinessError(f"下载文件名越界: {filename}") from exc
 
     temp = target.with_name(f"{target.name}.part")
-    with page.expect_download(timeout=timeout_ms) as info:
-        locator.click()
     try:
-        info.value.save_as(temp)
+        download.save_as(temp)
         if not temp.is_file() or temp.stat().st_size == 0:
             raise BusinessError(f"下载文件不存在或为空: {target}")
         temp.replace(target)
@@ -68,3 +60,30 @@ def save_download(
         temp.unlink(missing_ok=True)
     log.info("下载完成: %s", target)
     return target
+
+
+def save_download(
+    page: Page,
+    locator: Locator,
+    folder: Path,
+    filename: str,
+    timeout_ms: int = 300_000,
+) -> Path:
+    """点击 locator 触发下载，原子保存到 folder/filename，返回最终路径。"""
+    with page.expect_download(timeout=timeout_ms) as info:
+        locator.click()
+    return _save_download_object(info.value, folder, filename)
+
+
+def save_download_suggested(
+    page: Page,
+    locator: Locator,
+    folder: Path,
+    filename_stem: str,
+    timeout_ms: int = 300_000,
+) -> Path:
+    """点击 locator 触发下载，沿用服务端建议扩展名，按 filename_stem 原子保存。"""
+    with page.expect_download(timeout=timeout_ms) as info:
+        locator.click()
+    suffix = Path(info.value.suggested_filename or "").suffix or ".xlsx"
+    return _save_download_object(info.value, folder, f"{filename_stem}{suffix}")

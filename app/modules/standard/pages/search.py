@@ -96,45 +96,57 @@ class SearchPage:
             ) from exc
         return main
 
-    def search_rows(self, std_no: str) -> list[str]:
-        """按标准编号检索，返回每个服务结果行的文本（无结果返回空列表）。"""
+    def search_rows_with_names(self, std_no: str) -> list[tuple[str, str]]:
+        """按标准编号检索，返回每行（原始文本, 标准名称列原始文本）；无结果返回空列表。"""
         main = self._submit_search(std_no)
         try:
             if "没有找到任何记录" in main.locator("body").inner_text():
                 log.warning("标准「%s」检索结果为空", std_no)
                 return []
             rows = main.locator("table#mytable tbody tr")
-            texts: list[str] = []
+            result: list[tuple[str, str]] = []
             for index in range(rows.count()):
                 row = rows.nth(index)
                 if row.locator("a#addCartButton").count() == 0:
                     continue
                 text = " ".join(row.inner_text().split())
-                if text:
-                    texts.append(text)
+                if not text:
+                    continue
+                name = ""
+                if row.locator("td").count() >= 3:
+                    name = row.locator("td:nth-child(3)").inner_text().strip()
+                result.append((text, name))
         except PlaywrightError as exc:
             raise BusinessError(f"检索标准「{std_no}」失败：结果页结构不符") from exc
-        log.info("标准「%s」检索到 %d 条结果", std_no, len(texts))
-        return texts
+        log.info("标准「%s」检索到 %d 条结果", std_no, len(result))
+        return result
+
+    def search_rows(self, std_no: str) -> list[str]:
+        """按标准编号检索，返回每个服务结果行的文本（无结果返回空列表）。"""
+        return [raw for raw, _ in self.search_rows_with_names(std_no)]
 
     def search(self, std_no: str) -> int:
         """按标准编号检索，返回结果表中「服务」按钮数量（0 表示无结果）。"""
         return len(self.search_rows(std_no))
 
-    def click_service(self) -> None:
-        """点结果行里唯一的「服务」按钮；多行说明检索不唯一，直接报错。"""
+    def click_service(self, index: int | None = None) -> None:
+        """点击结果行「服务」按钮；index 为行下标，省略时要求仅有一行结果。"""
         main = self._main()
-        buttons = main.locator("table#mytable a#addCartButton")
+        buttons = main.locator("table#mytable tbody tr a#addCartButton")
         try:
             buttons.first.wait_for(state="visible", timeout=15000)
         except PlaywrightError as exc:
             raise BusinessError("检索结果中没有「服务」按钮") from exc
         count = buttons.count()
-        if count != 1:
-            raise BusinessError(
-                f"「服务」按钮数量为 {count} 个，预期 1 个，检索结果不唯一"
-            )
+        if index is None:
+            if count != 1:
+                raise BusinessError(
+                    f"「服务」按钮数量为 {count} 个，预期 1 个，检索结果不唯一"
+                )
+            index = 0
+        elif not 0 <= index < count:
+            raise BusinessError(f"「服务」按钮下标 {index} 超出范围（共 {count} 个）")
         try:
-            buttons.first.click()
+            buttons.nth(index).click()
         except PlaywrightError as exc:
             raise BusinessError("点击「服务」按钮失败") from exc

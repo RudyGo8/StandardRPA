@@ -42,14 +42,18 @@ class SearchOutcome(StrEnum):
     NONE = "none"
     MULTIPLE = "multiple"
     UNIQUE = "unique"
+    MATCHED = "matched"  # 多条结果中精确匹配唯一一条
 
 
 @dataclass(frozen=True)
 class SearchCheck:
-    """标准检索结果与判定。"""
+    """标准检索结果与判定；selected_index 为多条结果中唯一匹配的行下标。"""
 
     outcome: SearchOutcome
     count: int
+    selected_index: int | None = None
+    matched_by: str = ""  # standard_no | standard_name
+    selected_std_no: str = ""  # 选中结果行的实际标准编号
 
 
 class ServiceOutcome(StrEnum):
@@ -88,12 +92,13 @@ class ArchiveResult:
 
 @dataclass(frozen=True)
 class SearchResultItem:
-    """检索结果单行解析：原始文本、提取的编号/状态与精确匹配标记。"""
+    """检索结果单行解析：原始文本、标准名称辅助字段、编号/状态与匹配标记。"""
 
     raw: str
     std_no: str
     status: str
     matched: bool
+    name: str = ""
 
 
 @dataclass(frozen=True)

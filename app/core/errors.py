@@ -13,6 +13,10 @@ class RecordNotFoundError(BusinessError):
     """索取记录中未找到目标标准（下单后等待记录超时）。"""
 
 
+class NoDownloadableFileError(RecordNotFoundError):
+    """已找到索取记录，但标准页数为 0 或下载文件暂不可用。"""
+
+
 class LoginError(AppError):
     """登录失败（重试后仍未登录成功）。"""
 

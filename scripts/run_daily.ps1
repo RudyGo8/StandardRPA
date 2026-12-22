@@ -9,6 +9,8 @@ param(
     [string]$Command = "daily",
     [switch]$Headful,   # 有头模式，便于观察浏览器和调试页面定位
     [switch]$DryRun,    # daily/monthly: 只查流程不下单；cleanup: 仅预览
+    [string]$StartDate = "",  # daily: 提交日期范围起（YYYY-MM-DD，含当天）
+    [string]$EndDate = "",    # daily: 提交日期范围止（YYYY-MM-DD，含当天）
     [string]$InputFile = "",   # search/monthly: 标准编号文件
     [string]$Snapshot = "",    # monthly: 历史快照 JSON
     [string]$Output = "",      # monthly/backup: 输出路径
@@ -57,6 +59,8 @@ if (-not $uvExe) {
 $uvArgs = @("run", "--no-sync", "python", "-m", "app.main", $Command)
 $modeParts = @()
 if ($Command -eq "daily") {
+    if ($StartDate -ne "") { $uvArgs += @("--start-date", $StartDate); $modeParts += "start=$StartDate" }
+    if ($EndDate -ne "") { $uvArgs += @("--end-date", $EndDate); $modeParts += "end=$EndDate" }
     if ($Headful) { $uvArgs += "--headful"; $modeParts += "headful" }
     if ($DryRun) { $uvArgs += "--dry-run"; $modeParts += "dry-run" }
 } elseif ($Command -eq "search") {

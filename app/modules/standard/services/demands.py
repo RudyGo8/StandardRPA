@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 
 from app.adapters.feishu.bitable import BitableClient
+from app.core.errors import BusinessError
 from app.core.logger import get_logger
 from app.modules.standard.models import Demand
 from app.modules.standard.services.mapping import (
@@ -27,17 +28,40 @@ class DemandService:
         self._bitable = bitable
         self._table_id = table_id
 
-    def pending_demands(self) -> list[Demand]:
-        """查询昨天 0 点至明天 0 点之间提交、未完成且未写入标准链接的需求。"""
-        start = datetime.datetime.combine(
-            datetime.date.today() - datetime.timedelta(days=1), datetime.time.min
-        )
-        end = datetime.datetime.combine(
-            datetime.date.today() + datetime.timedelta(days=1), datetime.time.min
-        )
-        items = self._bitable.search_records(
-            self._table_id,
-            [
+    def pending_demands(
+        self,
+        *,
+        start_date: datetime.date | None = None,
+        end_date: datetime.date | None = None,
+    ) -> list[Demand]:
+        """查询待处理需求；默认昨天至今天，也可指定提交日期范围（含首尾）。"""
+        today = datetime.date.today()
+        custom_range = start_date is not None or end_date is not None
+        if custom_range and start_date and end_date and end_date < start_date:
+            raise BusinessError("结束日期不能早于开始日期")
+        if custom_range:
+            start_day = start_date or (today - datetime.timedelta(days=1))
+            end_day = end_date or today
+            start = datetime.datetime.combine(start_day, datetime.time.min)
+            end = datetime.datetime.combine(
+                end_day + datetime.timedelta(days=1), datetime.time.min
+            )
+            conditions = [
+                {
+                    "field_name": DEMAND_DONE,
+                    "operator": "isNot",
+                    "value": [DONE_VALUE],
+                }
+            ]
+            log.info("按提交日期范围查询需求: %s 至 %s", start_day, end_day)
+        else:
+            start = datetime.datetime.combine(
+                today - datetime.timedelta(days=1), datetime.time.min
+            )
+            end = datetime.datetime.combine(
+                today + datetime.timedelta(days=1), datetime.time.min
+            )
+            conditions = [
                 {
                     "field_name": DEMAND_SUBMIT_TIME,
                     "operator": "isGreater",
@@ -48,8 +72,8 @@ class DemandService:
                     "operator": "isNot",
                     "value": [DONE_VALUE],
                 },
-            ],
-        )
+            ]
+        items = self._bitable.search_records(self._table_id, conditions)
         demands: list[Demand] = []
         for item in items:
             fields = item.get("fields") or {}
@@ -60,6 +84,8 @@ class DemandService:
                 created = datetime.datetime.fromtimestamp(submitted / 1000)
             else:
                 created = datetime.datetime.fromtimestamp(item["created_time"] / 1000)
+            if custom_range and created < start:
+                continue
             # 与原 RPA 筛选公式「提交时间 < TODAY()+1」保持一致
             if created >= end:
                 continue

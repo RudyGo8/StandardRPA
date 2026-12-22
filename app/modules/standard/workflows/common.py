@@ -100,10 +100,31 @@ def archive_pdf_stepwise(
         )
         return existing
 
-    # 步骤 1：进入归档中状态
+    # 步骤 1：进入归档中状态；先按文件名检查知识库是否已有同名节点，避免重复上传
     if current.status == "downloaded":
         if path is not None:
             validate_pdf_for_archive(path)
+        existing = archive_service.find_existing(current.file_name)
+        if existing is not None:
+            current = persist(
+                replace(
+                    current,
+                    status="archived",
+                    wiki_url=existing.wiki_url,
+                    wiki_node_token=existing.node_token,
+                    archived_at=now_iso(),
+                )
+            )
+            state.advance_item(
+                run_id,
+                record_id,
+                STAGE_ARCHIVED,
+                event_type="archive_reused",
+                message=existing.node_token,
+                wiki_url=existing.wiki_url,
+            )
+            log.info("知识库已存在同名文件，复用已有归档: %s", current.file_name)
+            return existing
         current = persist(replace(current, status="archiving"))
         state.advance_item(run_id, record_id, STAGE_ARCHIVING, event_type="archiving")
 

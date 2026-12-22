@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from app.core.database import Database
 from app.core.errors import (
     BusinessError,
     LoginError,
+    NoDownloadableFileError,
     OutcomeUnknownError,
     RecordNotFoundError,
 )
@@ -43,7 +45,10 @@ from app.modules.standard.services.cleanup import CleanupReport
 from app.modules.standard.services.download import DownloadService
 from app.modules.standard.services.hosted_excel import load_abolished_rows
 from app.modules.standard.services.login import LoginService
-from app.modules.standard.services.notify import NotificationService
+from app.modules.standard.services.notify import (
+    MonthlyCompletedItem,
+    NotificationService,
+)
 from app.modules.standard.services.ordering import OrderService
 from app.modules.standard.services.search import SearchService
 from app.modules.standard.services.state import (
@@ -85,6 +90,17 @@ log = get_logger(__name__)
 VERIFY_ORDER_TIMEOUT_S = 5
 
 
+@dataclass(frozen=True)
+class _PendingMonthlySuccess:
+    """本次月度运行中待合并发送的成功通知。"""
+
+    record_id: str
+    fingerprint: str
+    card_item: MonthlyCompletedItem
+    result: ItemResult
+    fallback_timestamp: str = ""
+
+
 class MonthlyWorkflow:
     """逐条处理托管清单中的作废标准；单条失败隔离，支持持久化断点与幂等续跑。"""
 
@@ -115,31 +131,51 @@ class MonthlyWorkflow:
         self._run_id = run_id
         self._recovery = recovery
         self._artifacts = artifacts
+        self._batch_success = False
+        self._pending_successes: list[_PendingMonthlySuccess] = []
 
     def run(self, rows: list[HostedStandardRow]) -> TaskResult:
-        """按导出顺序处理全部「作废」记录，源标准编号重复时只处理首条。"""
+        """按导出顺序处理全部「作废」记录，结束后按类型合并发送本轮通知卡片。"""
         result = TaskResult()
         seen: set[str] = set()
-        for row in rows:
-            source = row.source_std_no.strip()
-            replacement = row.replacement_std_no.strip()
-            key = canonical_std_no(source)
-            if key and key in seen:
-                log.warning(
-                    "托管清单第 %d 行源标准编号重复，跳过: %s", row.row_number, source
-                )
-                result.add(
-                    ItemResult(
-                        record_id=source,
-                        std_no=replacement,
-                        status=ItemStatus.SKIPPED,
-                        error="重复源标准编号",
+        self._batch_success = True
+        self._pending_successes = []
+        self._notifier.begin_alert_batch()
+        try:
+            for row in rows:
+                source = row.source_std_no.strip()
+                replacement = row.replacement_std_no.strip()
+                key = canonical_std_no(source)
+                if key and key in seen:
+                    log.warning(
+                        "托管清单第 %d 行源标准编号重复，跳过: %s",
+                        row.row_number,
+                        source,
                     )
-                )
-                continue
-            if key:
-                seen.add(key)
-            result.add(self.process(row))
+                    result.add(
+                        ItemResult(
+                            record_id=source,
+                            std_no=replacement,
+                            status=ItemStatus.SKIPPED,
+                            error="重复源标准编号",
+                        )
+                    )
+                    continue
+                if key:
+                    seen.add(key)
+                result.add(self.process(row))
+        finally:
+            try:
+                self._notifier.flush_alert_batch()
+            except Exception:
+                log.exception("月度告警通知合并发送失败")
+            try:
+                self._flush_success_batch()
+            except Exception:
+                log.exception("批量月度成功通知发送失败，保留待补发状态")
+            finally:
+                self._batch_success = False
+                self._pending_successes = []
         return result
 
     def process(self, row: HostedStandardRow) -> ItemResult:
@@ -243,7 +279,7 @@ class MonthlyWorkflow:
                 error="标准检索不到",
             )
         if check.outcome is SearchOutcome.MULTIPLE:
-            outcome = self._notifier.monthly_multiple(replacement)
+            outcome = self._notifier.monthly_multiple(replacement, source_std_no=source)
             return ItemResult(
                 record_id=source,
                 std_no=replacement,
@@ -371,7 +407,9 @@ class MonthlyWorkflow:
                         error="标准检索不到",
                     )
                 if check.outcome is SearchOutcome.MULTIPLE:
-                    outcome = self._notifier.monthly_multiple(replacement)
+                    outcome = self._notifier.monthly_multiple(
+                        replacement, source_std_no=source
+                    )
                     state.advance_item(
                         run_id,
                         source,
@@ -388,13 +426,13 @@ class MonthlyWorkflow:
                         error="检索到多个服务",
                     )
 
-                self._search.click_service()
+                self._search.click_service(check.selected_index)
                 outcome = self._ordering.wait_service_outcome()
                 if outcome is ServiceOutcome.ADDED:
                     state.advance_item(
                         run_id, source, STAGE_ORDERING, event_type="ordering"
                     )
-                    self._ordering.order(replacement)
+                    self._ordering.order(replacement, index=check.selected_index)
                     state.advance_item(
                         run_id,
                         source,
@@ -410,7 +448,9 @@ class MonthlyWorkflow:
                         event_type="already_requested",
                     )
                 else:
-                    alert = self._notifier.monthly_unexpected_service(replacement)
+                    alert = self._notifier.monthly_unexpected_service(
+                        replacement, source_std_no=source
+                    )
                     state.advance_item(
                         run_id,
                         source,
@@ -459,8 +499,15 @@ class MonthlyWorkflow:
                 )
                 try:
                     download = self._downloads.fetch(replacement)
-                except RecordNotFoundError:
-                    outcome = self._notifier.monthly_not_found(source, replacement)
+                except RecordNotFoundError as exc:
+                    reason = (
+                        "标准无可下载文件"
+                        if isinstance(exc, NoDownloadableFileError)
+                        else "未检索到代替标准"
+                    )
+                    outcome = self._notifier.monthly_not_found(
+                        source, replacement, reason=reason
+                    )
                     state.advance_item(
                         run_id,
                         source,
@@ -554,9 +601,46 @@ class MonthlyWorkflow:
             error="",
         )
 
-        # ---- 完成通知（与业务完成状态独立） ----
+        # ---- 完成通知（与业务完成状态独立；一次运行的成功卡片在结束时合并发送） ----
+        if self._batch_success:
+            state.advance_item(
+                run_id,
+                source,
+                STAGE_DONE,
+                status="success",
+                notified=0,
+                notify_state="",
+                error="",
+            )
+            item_result = ItemResult(
+                record_id=source,
+                std_no=replacement,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=False,
+            )
+            latest = state.get_item(run_id, source)
+            self._pending_successes.append(
+                _PendingMonthlySuccess(
+                    record_id=source,
+                    fingerprint=fingerprint,
+                    card_item=MonthlyCompletedItem(
+                        source_std_no=source,
+                        replacement_std_no=replacement,
+                        wiki_url=wiki_url,
+                    ),
+                    result=item_result,
+                    fallback_timestamp=latest.updated_at if latest else "",
+                )
+            )
+            return item_result
         notified, notify_state = self._send_completed(
-            run_id, source, source, replacement, fingerprint
+            run_id,
+            source,
+            source,
+            replacement,
+            fingerprint,
+            wiki_url=wiki_url,
         )
         state.advance_item(
             run_id,
@@ -638,10 +722,14 @@ class MonthlyWorkflow:
             message=f"{source} 进入待人工核验: {reason}",
             status=ItemStatus.NEEDS_REVIEW.value,
         )
-        outcome = self._notifier.monthly_needs_review(source, replacement, reason)
-        notified = outcome is SendOutcome.SENT
         if self._state is not None and self._run_id is not None:
             self._ensure_item_row(row, source, replacement)
+        stage, wiki_url = self._item_context(source)
+        outcome = self._notifier.monthly_needs_review(
+            source, replacement, reason, stage=stage, wiki_url=wiki_url
+        )
+        notified = outcome is SendOutcome.SENT
+        if self._state is not None and self._run_id is not None:
             self._state.update_item(
                 self._run_id, source, status="needs_review", error=reason
             )
@@ -654,6 +742,15 @@ class MonthlyWorkflow:
             error=reason,
         )
 
+    def _item_context(self, record_id: str) -> tuple[str, str]:
+        """读取当前条目的阶段与知识库链接，用于失败/核验卡片展示实际进度。"""
+        if self._state is None or self._run_id is None:
+            return "", ""
+        item = self._state.get_item(self._run_id, record_id)
+        if item is None:
+            return "", ""
+        return item.stage, item.wiki_url
+
     def _fail_item(
         self,
         row: HostedStandardRow,
@@ -663,7 +760,10 @@ class MonthlyWorkflow:
     ) -> ItemResult:
         log.exception("%s 处理失败", source)
         self._capture_artifacts(row, source, replacement, exc)
-        outcome = self._notifier.monthly_failed(source, replacement, exc)
+        stage, wiki_url = self._item_context(source)
+        outcome = self._notifier.monthly_failed(
+            source, replacement, exc, stage=stage, wiki_url=wiki_url
+        )
         notified = outcome is SendOutcome.SENT
         self._mark_failed(row, source, replacement, str(exc))
         return ItemResult(
@@ -683,7 +783,10 @@ class MonthlyWorkflow:
     ) -> ItemResult:
         log.exception("%s 出现未预期异常", source)
         self._capture_artifacts(row, source, replacement, exc)
-        outcome = self._notifier.monthly_failed_unexpected(source, replacement, exc)
+        stage, wiki_url = self._item_context(source)
+        outcome = self._notifier.monthly_failed_unexpected(
+            source, replacement, exc, stage=stage, wiki_url=wiki_url
+        )
         notified = outcome is SendOutcome.SENT
         self._mark_failed(row, source, replacement, type(exc).__name__)
         return ItemResult(
@@ -701,13 +804,22 @@ class MonthlyWorkflow:
         source: str,
         replacement: str,
         fingerprint: str,
+        *,
+        wiki_url: str = "",
+        fallback_timestamp: str = "",
     ) -> tuple[bool, str]:
         """发送月度完成通知并返回 (是否已送达, notify_state)。"""
         state = self._state
         assert state is not None
         if state.is_notified(record_id, fingerprint):
             return True, "sent"
-        outcome = self._notifier.monthly_completed(source, replacement)
+        timestamp = state.business_time(record_id) or fallback_timestamp
+        outcome = self._notifier.monthly_completed(
+            source,
+            replacement,
+            wiki_url=wiki_url,
+            timestamp=timestamp,
+        )
         if outcome is SendOutcome.SENT:
             state.mark_notified(record_id, fingerprint)
             state.record_event(run_id, record_id, "notification_sent")
@@ -717,6 +829,57 @@ class MonthlyWorkflow:
             return False, "unknown"
         state.record_event(run_id, record_id, "notification_failed")
         return False, "failed"
+
+    def _flush_success_batch(self) -> None:
+        """把本轮月度成功结果合并为一张卡片发送并更新各条通知状态。"""
+        pending = list(self._pending_successes)
+        self._pending_successes.clear()
+        if not pending:
+            return
+        state = self._state
+        run_id = self._run_id
+        assert state is not None and run_id is not None
+        if len(pending) == 1:
+            only = pending[0]
+            timestamp = state.business_time(only.record_id) or only.fallback_timestamp
+            outcome = self._notifier.monthly_completed(
+                only.card_item.source_std_no,
+                only.card_item.replacement_std_no,
+                wiki_url=only.card_item.wiki_url,
+                timestamp=timestamp,
+            )
+        else:
+            times = [
+                state.business_time(entry.record_id) or entry.fallback_timestamp
+                for entry in pending
+            ]
+            valid_times = [value for value in times if value]
+            timestamp = max(valid_times) if valid_times else ""
+            outcome = self._notifier.monthly_completed_batch(
+                [entry.card_item for entry in pending],
+                timestamp=timestamp,
+            )
+        for entry in pending:
+            if outcome is SendOutcome.SENT:
+                state.mark_notified(entry.record_id, entry.fingerprint)
+                state.record_event(run_id, entry.record_id, "notification_sent")
+                entry.result.notified = True
+            elif outcome is SendOutcome.UNKNOWN:
+                state.update_item(
+                    run_id,
+                    entry.record_id,
+                    notified=0,
+                    notify_state="unknown",
+                )
+                state.record_event(run_id, entry.record_id, "notification_unknown")
+            elif outcome is SendOutcome.FAILED:
+                state.update_item(
+                    run_id,
+                    entry.record_id,
+                    notified=0,
+                    notify_state="failed",
+                )
+                state.record_event(run_id, entry.record_id, "notification_failed")
 
     def _resume_completed(
         self,
@@ -730,11 +893,79 @@ class MonthlyWorkflow:
         state = self._state
         run_id = self._run_id
         assert state is not None and run_id is not None
+        if self._batch_success and completed.run_id == run_id:
+            state.update_item(
+                run_id,
+                source,
+                status="success",
+                stage=STAGE_DONE,
+                business_done=True,
+                notified=int(completed.notified),
+                notify_state=completed.notify_state,
+                error="",
+                info_std_no=completed.info_std_no,
+                info_std_name=completed.info_std_name,
+                wiki_url=completed.wiki_url,
+            )
+            return ItemResult(
+                record_id=source,
+                std_no=replacement,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=completed.notified,
+            )
         notified = completed.notified
         notify_state = "sent" if notified else ""
+        if self._batch_success and not notified and completed.notify_state != "unknown":
+            state.update_item(
+                run_id,
+                source,
+                status="success",
+                stage=STAGE_DONE,
+                business_done=True,
+                notified=0,
+                notify_state="",
+                error="",
+                info_std_no=completed.info_std_no,
+                info_std_name=completed.info_std_name,
+                wiki_url=completed.wiki_url,
+            )
+            item_result = ItemResult(
+                record_id=source,
+                std_no=replacement,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=False,
+            )
+            self._pending_successes.append(
+                _PendingMonthlySuccess(
+                    record_id=source,
+                    fingerprint=fingerprint,
+                    card_item=MonthlyCompletedItem(
+                        source_std_no=source,
+                        replacement_std_no=replacement,
+                        wiki_url=completed.wiki_url,
+                    ),
+                    result=item_result,
+                    fallback_timestamp=completed.updated_at,
+                )
+            )
+            state.record_event(run_id, source, "skipped_completed_monthly")
+            log.info(
+                "月度记录 %s -> %s 已完成，加入本轮成功通知合并发送",
+                source,
+                replacement,
+            )
+            return item_result
         if not notified and completed.notify_state != "unknown":
             notified, notify_state = self._send_completed(
-                run_id, source, source, replacement, fingerprint
+                run_id,
+                source,
+                source,
+                replacement,
+                fingerprint,
+                wiki_url=completed.wiki_url,
+                fallback_timestamp=completed.updated_at,
             )
         elif completed.notify_state == "unknown":
             notify_state = "unknown"
@@ -765,20 +996,56 @@ class MonthlyWorkflow:
 def retry_pending_notifications(
     state: RunStateStore, run_id: int, notifier: NotificationService
 ) -> int:
-    """补发历史月度任务中业务已完成但完成通知未送达（且非 unknown）的记录。"""
-    sent = 0
-    for item in state.pending_notifications("monthly"):
-        outcome = notifier.monthly_completed(item.record_id, item.std_no)
+    """补发历史月度未送达完成通知；多条待补发合并为一张成功卡片。"""
+    items = state.pending_notifications("monthly")
+    if not items:
+        return 0
+    if len(items) == 1:
+        item = items[0]
+        timestamp = state.business_time(item.record_id) or item.updated_at
+        outcome = notifier.monthly_completed(
+            item.record_id,
+            item.std_no,
+            wiki_url=item.wiki_url,
+            timestamp=timestamp,
+        )
         if outcome is SendOutcome.SENT:
             state.mark_notified(item.record_id, item.fingerprint)
             state.record_event(run_id, item.record_id, "notification_resent")
-            sent += 1
-        elif outcome is SendOutcome.UNKNOWN:
+            return 1
+        if outcome is SendOutcome.UNKNOWN:
             state.update_item(item.run_id, item.record_id, notify_state="unknown")
             state.record_event(run_id, item.record_id, "notification_unknown")
         else:
             state.record_event(run_id, item.record_id, "notification_retry_failed")
-    return sent
+        return 0
+    times = [state.business_time(item.record_id) or item.updated_at for item in items]
+    valid_times = [value for value in times if value]
+    timestamp = max(valid_times) if valid_times else ""
+    outcome = notifier.monthly_completed_batch(
+        [
+            MonthlyCompletedItem(
+                source_std_no=item.record_id,
+                replacement_std_no=item.std_no,
+                wiki_url=item.wiki_url,
+            )
+            for item in items
+        ],
+        timestamp=timestamp,
+    )
+    if outcome is SendOutcome.SENT:
+        for item in items:
+            state.mark_notified(item.record_id, item.fingerprint)
+            state.record_event(run_id, item.record_id, "notification_resent")
+        return len(items)
+    if outcome is SendOutcome.UNKNOWN:
+        for item in items:
+            state.update_item(item.run_id, item.record_id, notify_state="unknown")
+            state.record_event(run_id, item.record_id, "notification_unknown")
+    else:
+        for item in items:
+            state.record_event(run_id, item.record_id, "notification_retry_failed")
+    return 0
 
 
 def _finish_run_failed(state: RunStateStore | None, run_id: int | None) -> None:
@@ -801,7 +1068,12 @@ def run_monthly(
     result = TaskResult()
     cleanup = CleanupReport()
     with FeishuClient() as feishu:
-        notifier = NotificationService(feishu.message, dry_run=dry_run)
+        notifier = NotificationService(
+            feishu.message,
+            dry_run=dry_run,
+            demand_table_url=getattr(cfg, "table_demand_url", ""),
+            library_table_url=getattr(cfg, "table_library_url", ""),
+        )
         state: RunStateStore | None = None
         run_id: int | None = None
         try:

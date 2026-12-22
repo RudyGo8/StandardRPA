@@ -64,6 +64,9 @@ class Settings:
         self.wiki_parent_token: str = feishu["wiki_parent_token"]
         self.wiki_base_url: str = feishu["wiki_base_url"]
         self.upload_folder_name: str = feishu["upload_folder_name"]
+        # 可选：通知卡片按钮跳转地址；未配置时隐藏对应按钮
+        self.table_demand_url: str = str(feishu.get("table_demand_url", "")).strip()
+        self.table_library_url: str = str(feishu.get("table_library_url", "")).strip()
 
         # 路径
         self.downloads_dir: Path = self._path(paths["downloads"])

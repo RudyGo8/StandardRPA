@@ -31,9 +31,9 @@ class OrderService:
             self._cart.wait_ms(500)
         return ServiceOutcome.UNKNOWN
 
-    def order(self, std_no: str) -> None:
-        """执行托管下单全流程。"""
-        self._cart.order(std_no)
+    def order(self, std_no: str, index: int | None = None) -> None:
+        """执行托管下单全流程；index 为多结果中精确/名称匹配的行下标。"""
+        self._cart.order(std_no, index)
 
     def goto_request_records(self) -> None:
         """从菜单进入「标准提供 → 索取记录」。"""

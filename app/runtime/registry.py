@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -21,10 +22,22 @@ class TaskSpec:
     use_lock: bool = True
 
 
+def _iso_date(value: str) -> datetime.date:
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("日期格式应为 YYYY-MM-DD") from exc
+
+
 def _run_daily(args: argparse.Namespace) -> int:
     from app.modules.standard.workflows.daily import run_daily
 
-    return run_daily(dry_run=args.dry_run, headless=not args.headful)
+    return run_daily(
+        dry_run=args.dry_run,
+        headless=not args.headful,
+        start_date=getattr(args, "start_date", None),
+        end_date=getattr(args, "end_date", None),
+    )
 
 
 def _run_search(args: argparse.Namespace) -> int:
@@ -90,6 +103,16 @@ def _add_daily(parser: argparse.ArgumentParser) -> None:
     _add_browser_flags(parser)
     parser.add_argument(
         "--dry-run", action="store_true", help="只检索不下单，不写飞书、不发通知"
+    )
+    parser.add_argument(
+        "--start-date",
+        type=_iso_date,
+        help="可选：仅处理该日期起提交的需求（YYYY-MM-DD，含当天）",
+    )
+    parser.add_argument(
+        "--end-date",
+        type=_iso_date,
+        help="可选：仅处理截至该日期提交的需求（YYYY-MM-DD，含当天）",
     )
 
 

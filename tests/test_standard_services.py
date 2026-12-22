@@ -98,6 +98,61 @@ def test_pending_demands_按提交时间排序():
     assert [demand.record_id for demand in demands] == ["r_early", "r_late"]
 
 
+def test_pending_demands_指定日期范围含首尾():
+    def ms(dt: datetime.datetime) -> int:
+        return int(dt.timestamp() * 1000)
+
+    items = [
+        {
+            "record_id": "r_before",
+            "fields": {
+                "提交时间": ms(datetime.datetime(2026, 12, 16, 23, 59, 59)),
+                "标准编号": [{"text": "GB 0"}],
+            },
+        },
+        {
+            "record_id": "r_start",
+            "fields": {
+                "提交时间": ms(datetime.datetime(2026, 12, 17, 0, 0, 0)),
+                "标准编号": [{"text": "GB 1"}],
+            },
+        },
+        {
+            "record_id": "r_end",
+            "fields": {
+                "提交时间": ms(datetime.datetime(2026, 12, 21, 23, 59, 59)),
+                "标准编号": [{"text": "GB 2"}],
+            },
+        },
+        {
+            "record_id": "r_after",
+            "fields": {
+                "提交时间": ms(datetime.datetime(2026, 12, 22, 0, 0, 0)),
+                "标准编号": [{"text": "GB 3"}],
+            },
+        },
+    ]
+    bitable = FakeBitable([items])
+    demands = DemandService(bitable, "tbl_demand").pending_demands(
+        start_date=datetime.date(2026, 12, 17),
+        end_date=datetime.date(2026, 12, 21),
+    )
+    assert [demand.record_id for demand in demands] == ["r_start", "r_end"]
+    # 自定义日期范围只按「是否完成」服务端过滤，日期边界在客户端精确判断
+    assert [condition["field_name"] for condition in bitable.searched[0][1]] == [
+        "是否完成"
+    ]
+
+
+def test_pending_demands_结束日期早于开始日期报错():
+    service = DemandService(FakeBitable(), "tbl_demand")
+    with pytest.raises(BusinessError, match="结束日期"):
+        service.pending_demands(
+            start_date=datetime.date(2026, 12, 21),
+            end_date=datetime.date(2026, 12, 17),
+        )
+
+
 def test_upsert_library_record_按原始编号命中则更新():
     bitable = FakeBitable([[{"record_id": "rec_old"}]])
     service = WritebackService(
@@ -204,6 +259,7 @@ class FakeCart:
         self.continue_visible = continue_visible
         self.waits = 0
         self.ordered: list[str] = []
+        self.order_indexes: list[int | None] = []
         self.goto_count = 0
 
     def dialog_text(self):
@@ -215,8 +271,9 @@ class FakeCart:
     def wait_ms(self, ms):
         self.waits += 1
 
-    def order(self, std_no):
+    def order(self, std_no, index=None):
         self.ordered.append(std_no)
+        self.order_indexes.append(index)
 
     def goto_request_records(self):
         self.goto_count += 1
@@ -246,17 +303,19 @@ def test_wait_service_outcome_超时返回UNKNOWN():
 def test_order_service_委托页面操作():
     cart = FakeCart()
     service = OrderService(cart)
-    service.order("GB 1")
+    service.order("GB 1", index=2)
     service.goto_request_records()
     assert cart.ordered == ["GB 1"]
+    assert cart.order_indexes == [2]
     assert cart.goto_count == 1
 
 
 class FakeSearchPage:
-    def __init__(self, counts: list[int]) -> None:
-        self.counts = list(counts)
+    def __init__(self, rows: list[str], names: list[str] | None = None) -> None:
+        self.rows = list(rows)
+        self.names = list(names or [])
         self.prepared = 0
-        self.clicked = 0
+        self.clicked: list[int | None] = []
         self.keywords: list[str] = []
 
     def open_advanced(self):
@@ -265,25 +324,105 @@ class FakeSearchPage:
     def ensure_filters(self):
         self.prepared += 1
 
-    def search(self, std_no):
+    def search_rows(self, std_no):
         self.keywords.append(std_no)
-        return self.counts.pop(0)
+        return list(self.rows)
 
-    def click_service(self):
-        self.clicked += 1
+    def search_rows_with_names(self, std_no):
+        self.keywords.append(std_no)
+        return [
+            (row, self.names[index] if index < len(self.names) else "")
+            for index, row in enumerate(self.rows)
+        ]
+
+    def click_service(self, index=None):
+        self.clicked.append(index)
 
 
 def test_search_service_判定结果数量():
-    page = FakeSearchPage([1])
+    page = FakeSearchPage(["现行 GB/T 19994-2026 自行车通用技术要求"])
     service = SearchService(page)
     service.prepare()
-    check = service.check("GB 1")
+    check = service.check("GB/T 19994-2026")
     assert page.prepared == 2
     assert check.outcome is SearchOutcome.UNIQUE
     assert check.count == 1
-    assert page.keywords == ["GB 1"]
+    assert check.selected_index is None
+    assert page.keywords == ["GB/T 19994-2026"]
     service.click_service()
-    assert page.clicked == 1
+    assert page.clicked == [None]
+
+
+def test_search_service_多条结果精确匹配唯一选中该行():
+    page = FakeSearchPage(
+        [
+            "1 BS EN ISO 20567-1-2017 Paints 现行 服务",
+            "2 EN ISO 20567-1-2017 Paints 现行 服务",
+            "3 DIN EN ISO 20567-1-2017 Paints 现行 服务",
+            "4 ISO 20567-1-2017 Paints 现行 服务",
+        ]
+    )
+    service = SearchService(page)
+    check = service.check("ISO 20567-1-2017")
+    assert check.outcome is SearchOutcome.MATCHED
+    assert check.count == 4
+    assert check.selected_index == 3
+    service.click_service(check.selected_index)
+    assert page.clicked == [3]
+
+
+def test_search_service_多条结果按标准名称前缀辅助选中():
+    page = FakeSearchPage(
+        [
+            "13 AS/NZS 61558.1-2008 Safety of Power Transformers 现行 服务",
+            "14 BS EN IEC 61558-2-23-2025 变压器 现行 0 服务",
+        ],
+        names=[
+            "Safety of Power Transformers",
+            "变压器、电抗器、电源单元及其组合的安全性\n"
+            "Safety of transformers, reactors, power supply units and "
+            "combinations thereof - Particular requirements and tests",
+        ],
+    )
+    service = SearchService(page)
+    check = service.check(
+        "IEC 61558",
+        std_name="Safety of transformers, reactors, power supply units and combinations thereof",
+    )
+    assert check.outcome is SearchOutcome.MATCHED
+    assert check.selected_index == 1
+    assert check.matched_by == "standard_name"
+    service.click_service(check.selected_index)
+    assert page.clicked == [1]
+
+
+def test_search_service_多条结果无唯一精确匹配判multiple():
+    page = FakeSearchPage(
+        [
+            "1 BS EN ISO 20567-1-2017 Paints 现行 服务",
+            "2 EN ISO 20567-1-2017 Paints 现行 服务",
+        ]
+    )
+    check = SearchService(page).check("ISO 20567-1-2017")
+    assert check.outcome is SearchOutcome.MULTIPLE
+    assert check.count == 2
+    assert check.selected_index is None
+
+
+def test_search_page_读取标准名称辅助列(page, fixture_uri):
+    from app.modules.standard.pages.search import SearchPage
+
+    page.goto(fixture_uri("site/frameset_search_single.html"))
+    frame = page.frame(name="mainFrame")
+    assert frame is not None
+    frame.wait_for_selector("#searchButton1")
+    search_page = SearchPage(page)
+    search_page.ensure_filters()
+    rows = search_page.search_rows_with_names("GB/T 19994-2026")
+    assert len(rows) == 1
+    raw, name = rows[0]
+    assert "GB/T 19994-2026" in raw
+    assert name == "自行车通用技术要求"
 
 
 class FakeDetail:
@@ -404,27 +543,53 @@ class FakeMessage:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.texts: list[str] = []
+        self.cards: list[dict] = []
 
     def send_text(self, text: str) -> None:
         if self.error is not None:
             raise self.error
         self.texts.append(text)
 
+    def send_card(self, card: dict) -> None:
+        if self.error is not None:
+            raise self.error
+        self.cards.append(card)
+
+
+def _card_text(card: dict) -> str:
+    return str(card)
+
 
 def test_notification_发送成功():
     message = FakeMessage()
     service = NotificationService(message)
-    assert service.completed("GB/T 1-2020") is SendOutcome.SENT
-    assert message.texts == [
-        "日常标准检索-标准号为 GB/T 1-2020 的标准检索完成并上传知识库，请及时关注！"
-    ]
+    fixed = datetime.datetime(2026, 12, 22, 10, 46, 32)
+    assert (
+        service.completed(
+            "GB/T 1-2020",
+            std_name="自行车通用技术要求",
+            wiki_url="https://wiki.example/1",
+            timestamp=fixed,
+        )
+        is SendOutcome.SENT
+    )
+    assert message.texts == []
+    assert len(message.cards) == 1
+    card = message.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜查新成功"
+    assert card["header"]["template"] == "green"
+    text = _card_text(card)
+    assert "GB/T 1-2020" in text
+    assert "自行车通用技术要求" in text
+    assert "2026-12-22 10:46:32" in text
 
 
 def test_notification_发送失败返回False不抛异常():
     message = FakeMessage(error=BusinessError("webhook 失败"))
     service = NotificationService(message)
     assert (
-        service.failed("GB/T 1-2020", BusinessError("下载超时")) is SendOutcome.FAILED
+        service.failed("GB/T 1-2020", BusinessError("下载超时"), stage="downloading")
+        is SendOutcome.FAILED
     )
 
 
@@ -438,10 +603,11 @@ def test_notification_dry_run不发送():
     message = FakeMessage()
     service = NotificationService(message, dry_run=True)
     assert service.completed("GB/T 1-2020") is SendOutcome.SKIPPED
+    assert message.cards == []
     assert message.texts == []
 
 
-def test_notification_消息文案():
+def test_notification_卡片标题与状态映射():
     message = FakeMessage()
     service = NotificationService(message)
     created = datetime.datetime(2026, 12, 21, 16, 30)
@@ -450,19 +616,32 @@ def test_notification_消息文案():
     service.not_found("GB/T 1")
     service.multiple("GB/T 1")
     service.unexpected_service("GB/T 1")
-    service.failed("GB/T 1", BusinessError("原因"))
+    service.failed("GB/T 1", BusinessError("下载超时"), stage="downloading")
     service.failed_unexpected("GB/T 1", RuntimeError("boom"))
     service.login_failed()
-    assert message.texts == [
-        "日常外部国行标准2026-12-21 16:30已审查，无新标准需求出现！",
-        "采集表提交时间为2026-12-21 16:30的标准编号为空，请注意排查！",
-        "日常标准号GB/T 1标准检索不到，请及时处理！",
-        "日常标准号为 GB/T 1 标准检索到多个服务，请人工审查执行！",
-        "日常标准号GB/T 1点击服务后未出现预期提示，请人工确认！",
-        "日常标准号GB/T 1处理失败：原因",
-        "日常标准号GB/T 1处理异常：RuntimeError",
-        "日常国行标准登录验证码AI识别失败，请重人工执行验证！",
+    assert [card["header"]["title"]["content"] for card in message.cards] == [
+        "日常标准查新｜无新增需求",
+        "日常标准查新｜待人工处理",
+        "日常标准查新｜待人工处理",
+        "日常标准查新｜待人工处理",
+        "日常标准查新｜待人工处理",
+        "日常标准查新｜处理失败",
+        "日常标准查新｜处理失败",
+        "日常标准查新｜处理失败",
     ]
+    assert [card["header"]["template"] for card in message.cards] == [
+        "blue",
+        "orange",
+        "orange",
+        "orange",
+        "orange",
+        "red",
+        "red",
+        "red",
+    ]
+    all_text = str(message.cards)
+    assert "RuntimeError" not in all_text
+    assert "boom" not in all_text
 
 
 class FakeSession:

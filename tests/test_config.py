@@ -66,3 +66,5 @@ def test_settings_包含新增配置项():
     assert cfg.monthly_excel_download_timeout_s == 120
     assert cfg.monthly_record_wait_timeout_s == 120
     assert cfg.monthly_download_timeout_s == 300
+    assert cfg.table_demand_url.startswith("https://")
+    assert cfg.table_library_url.startswith("https://")

@@ -2,6 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [Unreleased]
+
+### Added
+
+- 飞书群通知升级为 Interactive Card 2.0（`msg_type=interactive`）：
+  - 新增通用 `adapters/feishu/card.py`（标题/状态色/字段/按钮/北京时间、Markdown 转义、动态文本脱敏与长度控制），`MessageClient` 新增 `send_card()` 并保留 `send_text()`；
+  - `NotificationService` 保持原有业务方法接口兼容，统一映射日常/月度成功、失败、待人工处理、无新增需求卡片；支持可选 `demand_table_url`/`library_table_url` 配置与知识库按钮；
+  - 工作流传入标准名称、知识库链接、失败阶段与业务时间；部分成功（已归档但后续失败）展示实际失败原因及已完成归档结果；
+  - 通知补发使用 `events` 业务完成时间恢复原始业务时间；新增可选配置 `feishu.table_demand_url` / `feishu.table_library_url`；
+  - 同一轮执行的多条成功结果合并为一张绿色成功卡片（清单内逐条附知识库链接）；单条成功保持单条卡片，失败/待人工处理仍逐条发送；待补发成功通知同样按批次合并。
+  - 新增 [通知卡片示例与预览文档](docs/notification-cards.md) 与原型图，补充卡片、按钮、脱敏、补发与工作流联动测试。
+  - 日常查新检索增加标准名称辅助字段：多条结果编号无法唯一匹配时，用需求表「标准名称」对结果名称做前缀匹配（支持中英文、忽略大小写/空白），唯一命中则继续，否则待人工处理。
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

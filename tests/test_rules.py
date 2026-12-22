@@ -20,10 +20,13 @@ from app.modules.standard.rules import (
     classify_service_dialog,
     compare_monthly_record,
     demand_fingerprint,
+    evaluate_search_rows,
     extract_status,
     extract_std_no,
+    normalize_standard_name,
     normalize_std_no,
     parse_search_row,
+    standard_name_prefix_match,
     standard_numbers_match,
     standard_version,
     validate_pdf_for_archive,
@@ -144,6 +147,155 @@ def test_extract_std_no_与status():
     assert extract_status(raw) == "现行"
     assert extract_std_no("没有编号") == ""
     assert extract_status("未知状态") == ""
+
+
+def test_extract_std_no_支持多段编号与组织前缀():
+    assert (
+        extract_std_no("4 ISO 20567-1-2017 Paints and varnishes") == "ISO 20567-1-2017"
+    )
+    assert (
+        extract_std_no("1 BS EN ISO 20567-1-2017 Paints and varnishes")
+        == "BS EN ISO 20567-1-2017"
+    )
+    assert (
+        extract_std_no("2 EN ISO 20567-1-2017 Paints and varnishes")
+        == "EN ISO 20567-1-2017"
+    )
+    assert (
+        extract_std_no("3 DIN EN ISO 20567-1-2017 Paints and varnishes")
+        == "DIN EN ISO 20567-1-2017"
+    )
+
+
+ISO_ROWS = [
+    "1 BS EN ISO 20567-1-2017 Paints and varnishes 现行 服务",
+    "2 EN ISO 20567-1-2017 Paints and varnishes 现行 服务",
+    "3 DIN EN ISO 20567-1-2017 Paints and varnishes 现行 服务",
+    "4 ISO 20567-1-2017 Paints and varnishes 现行 服务",
+]
+
+
+def test_evaluate_search_rows_无结果():
+    check = evaluate_search_rows("ISO 20567-1-2017", [])
+    assert check.outcome is SearchOutcome.NONE
+    assert check.count == 0
+    assert check.selected_index is None
+
+
+def test_evaluate_search_rows_单条结果直接选中不校验编号():
+    check = evaluate_search_rows("ISO 20567-1-2017", ["1 BS EN ISO 20567-1-2017"])
+    assert check.outcome is SearchOutcome.UNIQUE
+    assert check.count == 1
+    assert check.selected_index is None
+
+
+def test_evaluate_search_rows_多条结果精确匹配唯一选中():
+    check = evaluate_search_rows("ISO 20567-1-2017", ISO_ROWS)
+    assert check.outcome is SearchOutcome.MATCHED
+    assert check.count == 4
+    assert check.selected_index == 3
+    assert check.selected_std_no == "ISO 20567-1-2017"
+
+
+def test_evaluate_search_rows_多条结果无唯一精确匹配判multiple():
+    assert evaluate_search_rows("ISO 20567-1-2017", ISO_ROWS[:3]).outcome is (
+        SearchOutcome.MULTIPLE
+    )
+    duplicated = [
+        "1 ISO 20567-1-2017 现行 服务",
+        "2 ISO 20567-1-2017 现行 服务",
+    ]
+    check = evaluate_search_rows("ISO 20567-1-2017", duplicated)
+    assert check.outcome is SearchOutcome.MULTIPLE
+    assert check.selected_index is None
+
+
+def test_standard_name_prefix_match_忽略大小写空白与多行名称():
+    assert (
+        normalize_standard_name("  Safety  of\nTransformers ")
+        == "safety of transformers"
+    )
+    assert standard_name_prefix_match(
+        "Safety of transformers, reactors, power supply units and combinations thereof",
+        "变压器、电抗器、电源单元及其组合的安全性\n"
+        "Safety of transformers, reactors, power supply units and combinations "
+        "thereof - Particular requirements and tests",
+    )
+    assert not standard_name_prefix_match(
+        "Safety of transformers", "Safety of Power Transformers"
+    )
+    assert not standard_name_prefix_match("", "Safety of transformers")
+    assert not standard_name_prefix_match("a", "a")
+
+
+IEC_61558_ROWS = [
+    (
+        "1 AS/NZS 61558.1-2008 Safety of Power Transformers 现行 165",
+        "Safety of Power Transformers, Power Supplies, Reactors and Similar Products",
+    ),
+    (
+        "13 BS EN IEC 61558-2-23-2025 变压器 现行 0",
+        "变压器、电抗器、电源单元及其组合的安全性\n"
+        "Safety of transformers, reactors, power supply units and combinations "
+        "thereof - Particular requirements and tests",
+    ),
+]
+
+
+def test_evaluate_search_rows_多条结果按标准名称前缀辅助匹配():
+    check = evaluate_search_rows(
+        "IEC 61558",
+        IEC_61558_ROWS,
+        std_name="Safety of transformers, reactors, power supply units and combinations thereof",
+    )
+    assert check.outcome is SearchOutcome.MATCHED
+    assert check.selected_index == 1
+    assert check.matched_by == "standard_name"
+    assert check.selected_std_no == "BS EN IEC 61558-2-23-2025"
+
+
+def test_evaluate_search_rows_名称前缀多个匹配仍判multiple():
+    duplicated = [
+        ("1 IEC 61558-x 名称A Safety of transformers", "Safety of transformers A"),
+        ("2 IEC 61558-y 名称B Safety of transformers", "Safety of transformers B"),
+    ]
+    check = evaluate_search_rows(
+        "IEC 61558", duplicated, std_name="Safety of transformers"
+    )
+    assert check.outcome is SearchOutcome.MULTIPLE
+
+
+def test_evaluate_search_rows_重复编号时名称辅助区分():
+    rows = [
+        (
+            "1 ISO 20567-1-2017 Name A",
+            "Safety of transformers, reactors, power supply units and combinations thereof",
+        ),
+        ("2 ISO 20567-1-2017 Name B", "Different name"),
+    ]
+    check = evaluate_search_rows(
+        "ISO 20567-1-2017",
+        rows,
+        std_name="Safety of transformers",
+    )
+    assert check.outcome is SearchOutcome.MATCHED
+    assert check.selected_index == 0
+    assert check.matched_by == "standard_name"
+
+
+def test_evaluate_search_rows_唯一精确编号优先于名称():
+    rows = [
+        (
+            "1 ISO 20567-1-2017 Wrong Name",
+            "Safety of transformers, reactors, power supply units and combinations thereof",
+        ),
+        ("2 OTHER-2020 Other", "Other name"),
+    ]
+    rows_one = [rows[0], ("2 OTHER-2020 Other", "Other name")]
+    exact = evaluate_search_rows("ISO 20567-1-2017", rows_one, std_name="Other name")
+    assert exact.outcome is SearchOutcome.MATCHED
+    assert exact.selected_index == 0
+    assert exact.matched_by == "standard_no"
 
 
 def test_parse_search_row_精确匹配():

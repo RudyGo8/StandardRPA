@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -39,7 +40,10 @@ from app.modules.standard.services.cleanup import CleanupReport
 from app.modules.standard.services.demands import DemandService
 from app.modules.standard.services.download import DownloadService
 from app.modules.standard.services.login import LoginService
-from app.modules.standard.services.notify import NotificationService
+from app.modules.standard.services.notify import (
+    DailyCompletedItem,
+    NotificationService,
+)
 from app.modules.standard.services.ordering import OrderService
 from app.modules.standard.services.search import SearchService
 from app.modules.standard.services.state import (
@@ -72,6 +76,17 @@ log = get_logger(__name__)
 VERIFY_ORDER_TIMEOUT_S = 5
 
 
+@dataclass(frozen=True)
+class _PendingSuccess:
+    """本次运行中待合并发送的成功通知。"""
+
+    record_id: str
+    fingerprint: str
+    card_item: DailyCompletedItem
+    result: ItemResult
+    fallback_timestamp: str = ""
+
+
 class DailyWorkflow:
     """逐条处理待处理需求；单条失败被隔离，支持持久化断点与幂等续跑。"""
 
@@ -100,12 +115,30 @@ class DailyWorkflow:
         self._run_id = run_id
         self._recovery = recovery
         self._artifacts = artifacts
+        self._batch_success = False
+        self._pending_successes: list[_PendingSuccess] = []
 
     def run(self, demands: list[Demand]) -> TaskResult:
-        """按顺序处理全部需求并汇总结果。"""
+        """按顺序处理全部需求，结束后按类型合并发送本轮通知卡片。"""
         result = TaskResult()
-        for demand in demands:
-            result.add(self.process(demand))
+        self._batch_success = True
+        self._pending_successes = []
+        self._notifier.begin_alert_batch()
+        try:
+            for demand in demands:
+                result.add(self.process(demand))
+        finally:
+            try:
+                self._notifier.flush_alert_batch()
+            except Exception:
+                log.exception("告警通知合并发送失败")
+            try:
+                self._flush_success_batch()
+            except Exception:
+                log.exception("批量成功通知发送失败，保留待补发状态")
+            finally:
+                self._batch_success = False
+                self._pending_successes = []
         return result
 
     def process(self, demand: Demand) -> ItemResult:
@@ -170,10 +203,20 @@ class DailyWorkflow:
             error="标准编号为空",
         )
 
+    def _item_context(self, record_id: str) -> tuple[str, str]:
+        """读取当前条目的阶段与知识库链接，用于失败/核验卡片展示实际进度。"""
+        if self._state is None or self._run_id is None:
+            return "", ""
+        item = self._state.get_item(self._run_id, record_id)
+        if item is None:
+            return "", ""
+        return item.stage, item.wiki_url
+
     def _fail_item(self, demand: Demand, std_no: str, exc: Exception) -> ItemResult:
         log.exception("%s 处理失败", std_no)
         self._capture_artifacts(demand, std_no, exc)
-        outcome = self._notifier.failed(std_no, exc)
+        stage, wiki_url = self._item_context(demand.record_id)
+        outcome = self._notifier.failed(std_no, exc, stage=stage, wiki_url=wiki_url)
         notified = outcome is SendOutcome.SENT
         self._mark_failed(demand, std_no, str(exc))
         return ItemResult(
@@ -189,7 +232,10 @@ class DailyWorkflow:
     ) -> ItemResult:
         log.exception("%s 出现未预期异常", std_no)
         self._capture_artifacts(demand, std_no, exc)
-        outcome = self._notifier.failed_unexpected(std_no, exc)
+        stage, wiki_url = self._item_context(demand.record_id)
+        outcome = self._notifier.failed_unexpected(
+            std_no, exc, stage=stage, wiki_url=wiki_url
+        )
         notified = outcome is SendOutcome.SENT
         self._mark_failed(demand, std_no, type(exc).__name__)
         return ItemResult(
@@ -224,10 +270,14 @@ class DailyWorkflow:
             message=f"{std_no} 进入待人工核验: {reason}",
             status=ItemStatus.NEEDS_REVIEW.value,
         )
-        outcome = self._notifier.needs_review(std_no, reason)
-        notified = outcome is SendOutcome.SENT
         if self._state is not None and self._run_id is not None:
             self._ensure_item_row(demand, std_no)
+        stage, wiki_url = self._item_context(demand.record_id)
+        outcome = self._notifier.needs_review(
+            std_no, reason, stage=stage, wiki_url=wiki_url
+        )
+        notified = outcome is SendOutcome.SENT
+        if self._state is not None and self._run_id is not None:
             self._state.update_item(
                 self._run_id, demand.record_id, status="needs_review", error=reason
             )
@@ -272,7 +322,7 @@ class DailyWorkflow:
 
     def _process_dry_run(self, demand: Demand, std_no: str) -> ItemResult:
         self._search.prepare()
-        check = self._search.check(std_no)
+        check = self._search.check(std_no, std_name=demand.std_name)
         log.info("%s 检索到服务按钮 %d 个", std_no, check.count)
         if check.outcome is SearchOutcome.NONE:
             outcome = self._notifier.not_found(std_no)
@@ -318,6 +368,11 @@ class DailyWorkflow:
             return self._resume_completed(demand, std_no, completed, fingerprint)
 
         stage = item.stage
+        lookup_std_no = std_no
+        if item.info_std_no and canonical_std_no(item.info_std_no) != normalized:
+            lookup_std_no = item.info_std_no
+            normalized = canonical_std_no(lookup_std_no)
+            identity = build_file_identity(lookup_std_no)
         archive = state.get_archive(identity)
         info: StandardInfo | None = None
         wiki_url = ""
@@ -350,7 +405,7 @@ class DailyWorkflow:
                 self._ordering.goto_request_records()
                 on_records_page = True
                 found = self._downloads.find_record(
-                    std_no, timeout_s=VERIFY_ORDER_TIMEOUT_S
+                    lookup_std_no, timeout_s=VERIFY_ORDER_TIMEOUT_S
                 )
                 if found is None:
                     return self._needs_review(
@@ -381,7 +436,7 @@ class DailyWorkflow:
 
             if not ordered:
                 self._search.prepare()
-                check = self._search.check(std_no)
+                check = self._search.check(std_no, std_name=demand.std_name)
                 log.info("%s 检索到服务按钮 %d 个", std_no, check.count)
                 if check.outcome is SearchOutcome.NONE:
                     outcome = self._notifier.not_found(std_no)
@@ -418,19 +473,33 @@ class DailyWorkflow:
                         error="检索到多个服务",
                     )
 
-                self._search.click_service()
+                lookup_std_no = check.selected_std_no or std_no
+                if lookup_std_no != std_no:
+                    normalized = canonical_std_no(lookup_std_no)
+                    identity = build_file_identity(lookup_std_no)
+                    log.info(
+                        "%s 命中结果标准号 %s，后续下单/下载按该编号执行",
+                        std_no,
+                        lookup_std_no,
+                    )
+                self._search.click_service(check.selected_index)
                 outcome = self._ordering.wait_service_outcome()
                 if outcome is ServiceOutcome.ADDED:
                     # 下单是副作用边界：先持久化 ordering，响应超时/中断后先核验远端
                     state.advance_item(
-                        run_id, record_id, STAGE_ORDERING, event_type="ordering"
+                        run_id,
+                        record_id,
+                        STAGE_ORDERING,
+                        event_type="ordering",
+                        info_std_no=lookup_std_no,
                     )
-                    self._ordering.order(std_no)
+                    self._ordering.order(lookup_std_no, index=check.selected_index)
                     state.advance_item(
                         run_id,
                         record_id,
                         STAGE_ORDERED,
                         event_type="order_added",
+                        info_std_no=lookup_std_no,
                     )
                 elif outcome is ServiceOutcome.REQUESTED:
                     log.info("%s 已在索取列表，直接去索取记录", std_no)
@@ -439,6 +508,7 @@ class DailyWorkflow:
                         record_id,
                         STAGE_ORDERED,
                         event_type="already_requested",
+                        info_std_no=lookup_std_no,
                     )
                 else:
                     alert = self._notifier.unexpected_service(std_no)
@@ -488,13 +558,13 @@ class DailyWorkflow:
                 state.advance_item(
                     run_id, record_id, STAGE_DOWNLOADING, event_type="downloading"
                 )
-                download = self._downloads.fetch(std_no)
+                download = self._downloads.fetch(lookup_std_no)
                 info = download.info
                 path = download.path
                 archive = StoredArchive(
                     identity=identity,
                     std_no_normalized=normalized,
-                    version=standard_version(std_no) or "unversioned",
+                    version=standard_version(lookup_std_no) or "unversioned",
                     resolved_std_no=info.std_no,
                     resolved_std_name=info.std_name,
                     file_name=path.name,
@@ -558,9 +628,46 @@ class DailyWorkflow:
             error="",
         )
 
-        # ---- 完成通知（与业务完成状态独立） ----
+        # ---- 完成通知（与业务完成状态独立；一次运行的成功卡片在结束时合并发送） ----
+        if self._batch_success:
+            state.advance_item(
+                run_id,
+                record_id,
+                STAGE_DONE,
+                status="success",
+                notified=0,
+                notify_state="",
+                error="",
+            )
+            item_result = ItemResult(
+                record_id=record_id,
+                std_no=std_no,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=False,
+            )
+            latest = state.get_item(run_id, record_id)
+            self._pending_successes.append(
+                _PendingSuccess(
+                    record_id=record_id,
+                    fingerprint=fingerprint,
+                    card_item=DailyCompletedItem(
+                        std_no=info.std_no,
+                        std_name=info.std_name,
+                        wiki_url=wiki_url,
+                    ),
+                    result=item_result,
+                    fallback_timestamp=latest.updated_at if latest else "",
+                )
+            )
+            return item_result
         notified, notify_state = self._send_completed(
-            run_id, record_id, info.std_no, fingerprint
+            run_id,
+            record_id,
+            info.std_no,
+            fingerprint,
+            std_name=info.std_name,
+            wiki_url=wiki_url,
         )
         state.advance_item(
             run_id,
@@ -598,13 +705,23 @@ class DailyWorkflow:
         record_id: str,
         info_std_no: str,
         fingerprint: str,
+        *,
+        std_name: str = "",
+        wiki_url: str = "",
+        fallback_timestamp: str = "",
     ) -> tuple[bool, str]:
         """发送完成通知并返回 (是否已送达, notify_state)。"""
         state = self._state
         assert state is not None
         if state.is_notified(record_id, fingerprint):
             return True, "sent"
-        outcome = self._notifier.completed(info_std_no)
+        timestamp = state.business_time(record_id) or fallback_timestamp
+        outcome = self._notifier.completed(
+            info_std_no,
+            std_name=std_name,
+            wiki_url=wiki_url,
+            timestamp=timestamp,
+        )
         if outcome is SendOutcome.SENT:
             state.mark_notified(record_id, fingerprint)
             state.record_event(run_id, record_id, "notification_sent")
@@ -615,6 +732,57 @@ class DailyWorkflow:
             return False, "unknown"
         state.record_event(run_id, record_id, "notification_failed")
         return False, "failed"
+
+    def _flush_success_batch(self) -> None:
+        """把本轮成功结果合并为一张卡片发送并更新各条通知状态。"""
+        pending = list(self._pending_successes)
+        self._pending_successes.clear()
+        if not pending:
+            return
+        state = self._state
+        run_id = self._run_id
+        assert state is not None and run_id is not None
+        if len(pending) == 1:
+            only = pending[0]
+            timestamp = state.business_time(only.record_id) or only.fallback_timestamp
+            outcome = self._notifier.completed(
+                only.card_item.std_no,
+                std_name=only.card_item.std_name,
+                wiki_url=only.card_item.wiki_url,
+                timestamp=timestamp,
+            )
+        else:
+            times = [
+                state.business_time(entry.record_id) or entry.fallback_timestamp
+                for entry in pending
+            ]
+            valid_times = [value for value in times if value]
+            timestamp = max(valid_times) if valid_times else ""
+            outcome = self._notifier.completed_batch(
+                [entry.card_item for entry in pending],
+                timestamp=timestamp,
+            )
+        for entry in pending:
+            if outcome is SendOutcome.SENT:
+                state.mark_notified(entry.record_id, entry.fingerprint)
+                state.record_event(run_id, entry.record_id, "notification_sent")
+                entry.result.notified = True
+            elif outcome is SendOutcome.UNKNOWN:
+                state.update_item(
+                    run_id,
+                    entry.record_id,
+                    notified=0,
+                    notify_state="unknown",
+                )
+                state.record_event(run_id, entry.record_id, "notification_unknown")
+            elif outcome is SendOutcome.FAILED:
+                state.update_item(
+                    run_id,
+                    entry.record_id,
+                    notified=0,
+                    notify_state="failed",
+                )
+                state.record_event(run_id, entry.record_id, "notification_failed")
 
     def _resume_completed(
         self,
@@ -628,11 +796,75 @@ class DailyWorkflow:
         run_id = self._run_id
         assert state is not None and run_id is not None
         record_id = demand.record_id
+        if self._batch_success and completed.run_id == run_id:
+            state.update_item(
+                run_id,
+                record_id,
+                status="success",
+                stage=STAGE_DONE,
+                business_done=True,
+                notified=int(completed.notified),
+                notify_state=completed.notify_state,
+                error="",
+                info_std_no=completed.info_std_no,
+                info_std_name=completed.info_std_name,
+                wiki_url=completed.wiki_url,
+            )
+            return ItemResult(
+                record_id=record_id,
+                std_no=std_no,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=completed.notified,
+            )
         notified = completed.notified
         notify_state = "sent" if notified else ""
+        if self._batch_success and not notified and completed.notify_state != "unknown":
+            state.update_item(
+                run_id,
+                record_id,
+                status="success",
+                stage=STAGE_DONE,
+                business_done=True,
+                notified=0,
+                notify_state="",
+                error="",
+                info_std_no=completed.info_std_no,
+                info_std_name=completed.info_std_name,
+                wiki_url=completed.wiki_url,
+            )
+            item_result = ItemResult(
+                record_id=record_id,
+                std_no=std_no,
+                status=ItemStatus.SUCCESS,
+                business_done=True,
+                notified=False,
+            )
+            self._pending_successes.append(
+                _PendingSuccess(
+                    record_id=record_id,
+                    fingerprint=fingerprint,
+                    card_item=DailyCompletedItem(
+                        std_no=completed.info_std_no,
+                        std_name=completed.info_std_name,
+                        wiki_url=completed.wiki_url,
+                    ),
+                    result=item_result,
+                    fallback_timestamp=completed.updated_at,
+                )
+            )
+            state.record_event(run_id, record_id, "skipped_completed_demand")
+            log.info("需求 %s 已完成，加入本轮成功通知合并发送", record_id)
+            return item_result
         if not notified and completed.notify_state != "unknown":
             notified, notify_state = self._send_completed(
-                run_id, record_id, completed.info_std_no, fingerprint
+                run_id,
+                record_id,
+                completed.info_std_no,
+                fingerprint,
+                std_name=completed.info_std_name,
+                wiki_url=completed.wiki_url,
+                fallback_timestamp=completed.updated_at,
             )
         elif completed.notify_state == "unknown":
             notify_state = "unknown"
@@ -663,20 +895,56 @@ class DailyWorkflow:
 def retry_pending_notifications(
     state: RunStateStore, run_id: int, notifier: NotificationService
 ) -> int:
-    """为历史上业务已完成但完成通知未送达（且非 unknown）的需求补发通知。"""
-    sent = 0
-    for item in state.pending_notifications():
-        outcome = notifier.completed(item.info_std_no)
+    """补发历史未送达完成通知；多条待补发合并为一张成功卡片。"""
+    items = state.pending_notifications()
+    if not items:
+        return 0
+    if len(items) == 1:
+        item = items[0]
+        timestamp = state.business_time(item.record_id) or item.updated_at
+        outcome = notifier.completed(
+            item.info_std_no,
+            std_name=item.info_std_name,
+            wiki_url=item.wiki_url,
+            timestamp=timestamp,
+        )
         if outcome is SendOutcome.SENT:
             state.mark_notified(item.record_id, item.fingerprint)
             state.record_event(run_id, item.record_id, "notification_resent")
-            sent += 1
-        elif outcome is SendOutcome.UNKNOWN:
+            return 1
+        if outcome is SendOutcome.UNKNOWN:
             state.update_item(item.run_id, item.record_id, notify_state="unknown")
             state.record_event(run_id, item.record_id, "notification_unknown")
         else:
             state.record_event(run_id, item.record_id, "notification_retry_failed")
-    return sent
+        return 0
+    times = [state.business_time(item.record_id) or item.updated_at for item in items]
+    valid_times = [value for value in times if value]
+    timestamp = max(valid_times) if valid_times else ""
+    outcome = notifier.completed_batch(
+        [
+            DailyCompletedItem(
+                std_no=item.info_std_no,
+                std_name=item.info_std_name,
+                wiki_url=item.wiki_url,
+            )
+            for item in items
+        ],
+        timestamp=timestamp,
+    )
+    if outcome is SendOutcome.SENT:
+        for item in items:
+            state.mark_notified(item.record_id, item.fingerprint)
+            state.record_event(run_id, item.record_id, "notification_resent")
+        return len(items)
+    if outcome is SendOutcome.UNKNOWN:
+        for item in items:
+            state.update_item(item.run_id, item.record_id, notify_state="unknown")
+            state.record_event(run_id, item.record_id, "notification_unknown")
+    else:
+        for item in items:
+            state.record_event(run_id, item.record_id, "notification_retry_failed")
+    return 0
 
 
 def _run_cleanup(cfg: Settings, state: RunStateStore, wiki) -> CleanupReport:
@@ -690,14 +958,29 @@ def _finish_run_failed(state: RunStateStore | None, run_id: int | None) -> None:
     state.record_event(run_id, None, "run_failed")
 
 
-def run_daily(dry_run: bool = False, headless: bool | None = None) -> int:
+def run_daily(
+    dry_run: bool = False,
+    headless: bool | None = None,
+    start_date: datetime.date | None = None,
+    end_date: datetime.date | None = None,
+) -> int:
     """日常查新入口：持久化、断点续跑、需求处理、清理与退出码。"""
     context = TaskContext(dry_run=dry_run, headless=headless, task_name="daily")
     cfg = get_settings()
-    log.info("日常查新开始 dry_run=%s", dry_run)
+    log.info(
+        "日常查新开始 dry_run=%s start_date=%s end_date=%s",
+        dry_run,
+        start_date,
+        end_date,
+    )
     db: Database | None = None
     with FeishuClient() as feishu:
-        notifier = NotificationService(feishu.message, dry_run=dry_run)
+        notifier = NotificationService(
+            feishu.message,
+            dry_run=dry_run,
+            demand_table_url=getattr(cfg, "table_demand_url", ""),
+            library_table_url=getattr(cfg, "table_library_url", ""),
+        )
         state: RunStateStore | None = None
         run_id: int | None = None
         try:
@@ -712,7 +995,9 @@ def run_daily(dry_run: bool = False, headless: bool | None = None) -> int:
                 if retried:
                     log.info("补发历史完成通知 %d 条", retried)
             demand_service = DemandService(feishu.bitable, cfg.table_demand)
-            pending = demand_service.pending_demands()
+            pending = demand_service.pending_demands(
+                start_date=start_date, end_date=end_date
+            )
             if not pending:
                 notifier.no_demands(datetime.now())
                 log.info("无待处理需求，结束")

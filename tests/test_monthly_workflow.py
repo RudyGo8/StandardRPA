@@ -18,6 +18,7 @@ from app.modules.standard.models import (
     DownloadResult,
     HostedStandardRow,
     SearchCheck,
+    SearchOutcome,
     SendOutcome,
     ServiceOutcome,
     StandardInfo,
@@ -70,61 +71,88 @@ class FakeNotifier:
             return SendOutcome.UNKNOWN
         return SendOutcome.SENT if self.ok else SendOutcome.FAILED
 
+    def begin_alert_batch(self):
+        pass
+
+    def flush_alert_batch(self):
+        pass
+
     def monthly_empty_replacement(self, source):
         return self._record("monthly_empty_replacement", source)
 
-    def monthly_multiple(self, replacement):
+    def monthly_multiple(self, replacement, **kwargs):
         return self._record("monthly_multiple", replacement)
 
-    def monthly_not_found(self, source, replacement):
+    def monthly_not_found(self, source, replacement, **kwargs):
         return self._record("monthly_not_found", source, replacement)
 
-    def monthly_unexpected_service(self, replacement):
+    def monthly_unexpected_service(self, replacement, **kwargs):
         return self._record("monthly_unexpected_service", replacement)
 
-    def monthly_failed(self, source, replacement, exc):
+    def monthly_failed(self, source, replacement, exc, **kwargs):
         return self._record("monthly_failed", source, replacement, exc)
 
-    def monthly_failed_unexpected(self, source, replacement, exc):
+    def monthly_failed_unexpected(self, source, replacement, exc, **kwargs):
         return self._record("monthly_failed_unexpected", source, replacement, exc)
 
-    def monthly_needs_review(self, source, replacement, reason):
+    def monthly_needs_review(self, source, replacement, reason, **kwargs):
         return self._record("monthly_needs_review", source, replacement, reason)
 
-    def monthly_completed(self, source, replacement):
+    def monthly_completed(self, source, replacement, **kwargs):
         return self._record("monthly_completed", source, replacement)
+
+    def monthly_completed_batch(self, items, **kwargs):
+        return self._record(
+            "monthly_completed_batch",
+            *((item.source_std_no, item.replacement_std_no) for item in items),
+        )
 
 
 class FakeSearch:
-    def __init__(self, count: int = 1, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        count: int = 1,
+        error: Exception | None = None,
+        matched_index: int | None = None,
+    ) -> None:
         self.count = count
         self.error = error
+        self.matched_index = matched_index
         self.prepared = 0
         self.clicked = 0
+        self.clicked_indexes: list[int | None] = []
 
     def prepare(self):
         if self.error is not None:
             raise self.error
         self.prepared += 1
 
-    def check(self, std_no):
-        return SearchCheck(outcome=classify_search_count(self.count), count=self.count)
+    def check(self, std_no, std_name="", **kwargs):
+        outcome = classify_search_count(self.count)
+        if outcome is SearchOutcome.MULTIPLE and self.matched_index is not None:
+            outcome = SearchOutcome.MATCHED
+        return SearchCheck(
+            outcome=outcome, count=self.count, selected_index=self.matched_index
+        )
 
-    def click_service(self):
+    def click_service(self, index=None):
         self.clicked += 1
+        self.clicked_indexes.append(index)
 
 
 class FakeOrdering:
     def __init__(self, outcome: ServiceOutcome = ServiceOutcome.ADDED) -> None:
         self.outcome = outcome
         self.ordered: list[str] = []
+        self.order_indexes: list[int | None] = []
         self.goto_count = 0
 
     def wait_service_outcome(self):
         return self.outcome
 
-    def order(self, std_no):
+    def order(self, std_no, index=None):
         self.ordered.append(std_no)
+        self.order_indexes.append(index)
 
     def goto_request_records(self):
         self.goto_count += 1
@@ -320,6 +348,19 @@ def test_检索多个服务发送月度告警且不删除(tmp_path):
     assert notifier.events == [("monthly_multiple", (REPLACEMENT,))]
     assert parts["ordering"].ordered == []
     assert parts["hosted"].deleted == []
+
+
+def test_多条检索结果精确匹配唯一则点击对应服务继续月度流程(tmp_path):
+    notifier = FakeNotifier()
+    search = FakeSearch(count=4, matched_index=3)
+    workflow, parts = build_workflow(tmp_path, notifier=notifier, search=search)
+    result = workflow.process(make_row())
+    assert result.status is ItemStatus.SUCCESS
+    assert search.clicked == 1
+    assert search.clicked_indexes == [3]
+    assert parts["ordering"].ordered == [REPLACEMENT]
+    assert parts["hosted"].deleted == [SOURCE]
+    assert notifier.events == [("monthly_completed", (SOURCE, REPLACEMENT))]
 
 
 def test_正常月度流程_下单下载归档回写删除并通知(tmp_path):
@@ -520,6 +561,118 @@ def test_归档结果未知进入待人工核验不重复执行(tmp_path):
     assert parts["writeback"].calls == []
 
 
+def test_删除托管失败卡片展示已归档结果与失败原因(tmp_path):
+    class CardMessage:
+        def __init__(self):
+            self.cards = []
+
+        def send_card(self, card):
+            self.cards.append(card)
+
+    message = CardMessage()
+    notifier = NotificationService(
+        message,
+        library_table_url="https://wiki.example.feishu.cn/wiki/app?table=tbl_library",
+    )
+    hosted = FakeHosted(
+        error=BusinessError("托管标准管理中未找到源标准「GB/T 100-2000」")
+    )
+    workflow, _ = build_workflow(tmp_path, notifier=notifier, hosted=hosted)
+    result = workflow.process(make_row())
+    assert result.status is ItemStatus.FAILED
+    assert len(message.cards) == 1
+    card = message.cards[0]
+    assert card["header"]["title"]["content"] == "月度标准查新｜处理失败"
+    assert card["header"]["template"] == "red"
+    text = str(card)
+    assert "托管标准管理中未找到源标准" in text
+    assert "已上传知识库" in text
+    buttons = []
+    for el in card["body"]["elements"]:
+        if el.get("tag") == "button":
+            buttons.append(el)
+        elif el.get("tag") == "column_set":
+            for column in el.get("columns") or []:
+                buttons.extend(
+                    child
+                    for child in column.get("elements") or []
+                    if child.get("tag") == "button"
+                )
+    assert [b["text"]["content"] for b in buttons] == [
+        "查看知识库",
+        "查看标准检索表",
+    ]
+    assert buttons[0]["type"] == "primary"
+    assert buttons[1]["type"] == "default"
+
+
+def test_月度一次运行多条成功合并为一张通知(tmp_path):
+    notifier = FakeNotifier()
+    workflow, _ = build_workflow(tmp_path, notifier=notifier)
+    rows = [
+        make_row(
+            source=f"JB/T {index}00-2001",
+            name=f"旧标准{index}",
+            replacement=f"JB/T {index}00-2025",
+            row_number=index + 1,
+        )
+        for index in range(1, 6)
+    ]
+    result = workflow.run(rows)
+    assert result.ok_count == 5
+    assert notifier.events == [
+        (
+            "monthly_completed_batch",
+            tuple(
+                (f"JB/T {index}00-2001", f"JB/T {index}00-2025")
+                for index in range(1, 6)
+            ),
+        )
+    ]
+
+
+def test_月度一次运行多条待人工处理合并为一张卡片(tmp_path):
+    class FakeCardMessage:
+        def __init__(self):
+            self.cards: list[dict] = []
+
+        def send_card(self, card):
+            self.cards.append(card)
+
+    message = FakeCardMessage()
+    notifier = NotificationService(message)
+    search = FakeSearch(count=0)
+    workflow, _ = build_workflow(tmp_path, notifier=notifier, search=search)
+    rows = [
+        make_row(
+            source="GB/T 1-2000",
+            name="旧标准1",
+            replacement="GB/T 1-2020",
+            row_number=2,
+        ),
+        make_row(
+            source="GB/T 2-2000",
+            name="旧标准2",
+            replacement="GB/T 2-2020",
+            row_number=3,
+        ),
+    ]
+    result = workflow.run(rows)
+    assert result.fail_count == 2
+    assert len(message.cards) == 1
+    card = message.cards[0]
+    assert card["header"]["title"]["content"] == "月度标准查新｜待人工处理"
+    assert card["header"]["template"] == "orange"
+    content = "\n".join(
+        str(element.get("content", ""))
+        for element in card["body"]["elements"]
+        if element.get("tag") == "markdown"
+    )
+    assert "**处理结果**：本次共 2 条标准待人工处理" in content
+    assert "- GB/T 1-2000 → GB/T 1-2020｜未检索到代替标准" in content
+    assert "- GB/T 2-2000 → GB/T 2-2020｜未检索到代替标准" in content
+
+
 def test_重复源标准编号只处理首条(tmp_path):
     workflow, parts = build_workflow(tmp_path)
     result = workflow.run([make_row(), make_row(row_number=3)])
@@ -655,10 +808,14 @@ def test_飞书回写更新与新增口径():
     assert bitable3.creates == []
 
 
-def test_月度通知文案与原RPA对齐():
+def test_月度通知卡片标题与状态映射():
     class FakeMessage:
         def __init__(self):
+            self.cards = []
             self.texts = []
+
+        def send_card(self, card):
+            self.cards.append(card)
 
         def send_text(self, text):
             self.texts.append(text)
@@ -667,16 +824,33 @@ def test_月度通知文案与原RPA对齐():
     notifier = NotificationService(message)
     notifier.monthly_login_failed()
     notifier.monthly_empty_replacement("GB/T 1-2000")
-    notifier.monthly_multiple("GB/T 1-2020")
+    notifier.monthly_multiple("GB/T 1-2020", source_std_no="GB/T 1-2000")
     notifier.monthly_not_found("GB/T 1-2000", "GB/T 1-2020")
-    notifier.monthly_completed("GB/T 1-2000", "GB/T 1-2020")
-    assert message.texts == [
-        "外部国行标准登录验证码AI识别失败，请重人工执行验证！",
-        "源标准编号GB/T 1-2000已作废，代替标准号为空，请注意排查！",
-        "月度标准号为 GB/T 1-2020 标准检索到多个服务，请人工审查执行！",
-        "源标准号GB/T 1-2000的代替标准号为GB/T 1-2020 标准检索不到，请及时处理",
-        "月度标准查新-源标准号为GB/T 1-2000的代替标准号GB/T 1-2020检索完成并上传知识库，请及时关注！",
+    notifier.monthly_completed(
+        "GB/T 1-2000", "GB/T 1-2020", wiki_url="https://wiki.example/1"
+    )
+    assert message.texts == []
+    assert [card["header"]["title"]["content"] for card in message.cards] == [
+        "月度标准查新｜处理失败",
+        "月度标准查新｜待人工处理",
+        "月度标准查新｜待人工处理",
+        "月度标准查新｜待人工处理",
+        "月度标准查新｜查新成功",
     ]
+    assert [card["header"]["template"] for card in message.cards] == [
+        "red",
+        "orange",
+        "orange",
+        "orange",
+        "green",
+    ]
+    all_text = str(message.cards)
+    assert "GB/T 1-2000" in all_text
+    assert "GB/T 1-2020" in all_text
+    assert "代替标准号为空" in all_text
+    assert "检索到多个匹配结果" in all_text
+    assert "未检索到代替标准" in all_text
+    assert "检索完成，已上传知识库" in all_text
 
 
 def test_hosted_page本地夹具_导出并删除托管标准(page, fixture_uri, tmp_path):

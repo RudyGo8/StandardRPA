@@ -30,10 +30,8 @@ class CartPage:
         return wait_frame(self.page, "menuFrame")
 
     def _popup(self) -> FrameLocator:
-        """mainFrame 里的弹窗 iframe；弹窗内容会换，用 frame_locator 每次重新定位。"""
-        return self.page.frame_locator("frame[name='mainFrame']").frame_locator(
-            "#windown-content iframe"
-        )
+        """mainFrame 里的弹窗 iframe；mainFrame 嵌套在 frameset 中，需从 mainFrame 定位。"""
+        return self._main().frame_locator("#windown-content iframe")
 
     def wait_ms(self, ms: int) -> None:
         self.page.wait_for_timeout(ms)
@@ -61,16 +59,21 @@ class CartPage:
         except PlaywrightError:
             return False
 
-    def order(self, std_no: str) -> None:
+    def order(self, std_no: str, index: int | None = None) -> None:
         """托管下单：继续检索 → 托管 → 托管时间 → 确定 → 查看购物车 → 勾选 → 去结算 → 立即索取 → 确定。"""
         log.info("开始托管下单: %s", std_no)
         self._continue_search()
+        self.page.wait_for_timeout(1000)
 
-        # 1. 结果表行内的「托管」图标，用图标 src 定位，不依赖操作列的顺序
+        # 1. 结果表行内的「托管」图标：按检索结果行下标选择，避免多结果时误点首行
+        row_index = 0 if index is None else index
+        rows = self._main().locator("table#mytable tbody tr:has(a#addCartButton)")
+        if row_index < 0 or row_index >= rows.count():
+            raise BusinessError(
+                f"标准「{std_no}」：检索结果行下标 {row_index} 越界（共 {rows.count()} 行）"
+            )
         tuoguan = (
-            self._main()
-            .locator("xpath=//a[.//img[contains(@src,'btn_tuoguan.gif')]]")
-            .first
+            rows.nth(row_index).locator("a:has(img[src*='btn_tuoguan.gif'])").first
         )
         try:
             tuoguan.wait_for(state="visible", timeout=15000)

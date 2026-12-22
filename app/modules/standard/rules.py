@@ -11,6 +11,7 @@ from pathlib import Path
 from app.core.errors import BusinessError
 from app.modules.standard.models import (
     MonthlyChange,
+    SearchCheck,
     SearchOutcome,
     SearchResultItem,
     ServiceOutcome,
@@ -23,8 +24,11 @@ MAX_PDF_BYTES = 20 * 1024 * 1024
 
 _DASH_CHARS = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"
 _YEAR_SUFFIX_RE = re.compile(r"-(\d{4})$")
+# 标准编号：允许 EN/DIN/BS 等组织前缀、小数段与多段后缀（如 ISO 20567-1-2017）
 _STD_NO_TOKEN_RE = re.compile(
-    r"[A-Za-z]{1,10}(?:/[A-Za-z]{1,5})?\s*\d+(?:\.\d+)*(?:[\-—–]\d{2,4})?"
+    r"[A-Za-z]{1,10}(?:/[A-Za-z]{1,5})?"
+    r"(?:\s+[A-Z]{2,4})*"
+    r"\s*\d+(?:\.\d+)*(?:[\-—–]\d{1,4})*"
 )
 _STATUS_KEYWORDS = ("现行", "未生效", "废止")
 
@@ -152,8 +156,29 @@ def extract_status(text: str) -> str:
     return ""
 
 
-def parse_search_row(query: str, raw: str) -> SearchResultItem:
-    """解析单条检索结果行：压缩空白、提取编号与状态、按精确匹配判定。"""
+def normalize_standard_name(text: str) -> str:
+    """规范化标准名称用于前缀辅助匹配：NFKC、统一空白、忽略大小写。"""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    for dash in _DASH_CHARS:
+        normalized = normalized.replace(dash, "-")
+    normalized = re.sub(r"\s+", " ", normalized).strip().lower()
+    return normalized
+
+
+def standard_name_prefix_match(query_name: str, candidate_name: str) -> bool:
+    """标准名称前缀匹配：候选名称的任一名称行以需求标准名称开头即命中。"""
+    query = normalize_standard_name(query_name)
+    if len(query) < 2:
+        return False
+    for line in re.split(r"[\r\n]+", str(candidate_name or "")):
+        candidate = normalize_standard_name(line)
+        if candidate and candidate.startswith(query):
+            return True
+    return False
+
+
+def parse_search_row(query: str, raw: str, name: str = "") -> SearchResultItem:
+    """解析单条检索结果行：压缩空白、提取编号与状态、保留标准名称辅助字段。"""
     compact = " ".join(raw.split())
     extracted = extract_std_no(compact)
     matched = bool(extracted) and standard_numbers_match(query, extracted)
@@ -162,7 +187,60 @@ def parse_search_row(query: str, raw: str) -> SearchResultItem:
         std_no=extracted,
         status=extract_status(compact),
         matched=matched,
+        name=" ".join(str(name or "").split()),
     )
+
+
+def evaluate_search_rows(
+    query: str,
+    rows: list[str] | list[tuple[str, str]],
+    std_name: str = "",
+) -> SearchCheck:
+    """判定检索结果：0 条无结果；1 条直接选中；多条时先精确匹配编号，再用标准名称前缀辅助。"""
+    entries: list[tuple[str, str]] = []
+    for row in rows:
+        if isinstance(row, tuple):
+            raw = str(row[0]) if row else ""
+            name = str(row[1]) if len(row) > 1 else ""
+        else:
+            raw, name = str(row), ""
+        entries.append((raw, name))
+    if not entries:
+        return SearchCheck(outcome=SearchOutcome.NONE, count=0)
+    parsed = [parse_search_row(query, raw) for raw, _ in entries]
+    if len(entries) == 1:
+        return SearchCheck(
+            outcome=SearchOutcome.UNIQUE,
+            count=1,
+            selected_std_no=parsed[0].std_no,
+        )
+    exact = [index for index, item in enumerate(parsed) if item.matched]
+    if len(exact) == 1:
+        return SearchCheck(
+            outcome=SearchOutcome.MATCHED,
+            count=len(entries),
+            selected_index=exact[0],
+            matched_by="standard_no",
+            selected_std_no=parsed[exact[0]].std_no,
+        )
+    query_name = str(std_name or "").strip()
+    if query_name:
+        base = exact if exact else list(range(len(entries)))
+        name_matched = [
+            index
+            for index in base
+            if standard_name_prefix_match(query_name, entries[index][1])
+        ]
+        if len(name_matched) == 1:
+            selected = name_matched[0]
+            return SearchCheck(
+                outcome=SearchOutcome.MATCHED,
+                count=len(entries),
+                selected_index=selected,
+                matched_by="standard_name",
+                selected_std_no=parsed[selected].std_no,
+            )
+    return SearchCheck(outcome=SearchOutcome.MULTIPLE, count=len(entries))
 
 
 def compare_monthly_record(

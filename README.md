@@ -21,7 +21,7 @@ app/
 ├─ commands/                        # doctor / status / cleanup / backup / restore
 ├─ adapters/
 │  ├─ browser/                      # BrowserSession、frame 等待、下载落盘、异常现场
-│  ├─ feishu/                       # 认证、HTTP（分类重试）、多维表格、知识库、消息
+│  ├─ feishu/                       # 认证、HTTP（分类重试）、多维表格、知识库、消息与卡片
 │  └─ captcha.py                    # 验证码识别
 └─ modules/standard/                # 标准查新业务模块
    ├─ models.py                     # 需求、标准信息、检索/归档/月度结果模型
@@ -37,7 +37,7 @@ scripts/                            # 启动、初始化、备份、计划任务
 docs/                               # 部署、架构、业务规则、运维、扩展、性能、重构基线
 ```
 
-文档索引：[架构](docs/architecture.md) · [业务规则](docs/business-rules.md) · [部署](docs/deployment.md) · [运维](docs/operations.md) · [扩展](docs/extension.md) · [性能](docs/performance.md) · [重构基线](docs/refactor-baseline.md)
+文档索引：[架构](docs/architecture.md) · [业务规则](docs/business-rules.md) · [部署](docs/deployment.md) · [运维](docs/operations.md) · [扩展](docs/extension.md) · [性能](docs/performance.md) · [通知卡片示例](docs/notification-cards.md) · [重构基线](docs/refactor-baseline.md)
 
 ## 快速开始
 
@@ -85,6 +85,7 @@ uv run --no-sync python -m app.main status --failed
 | `feishu.app_token` / `table_demand` / `table_library` | 多维表格与两张表 ID |
 | `feishu.wiki_space_id` / `wiki_parent_token` / `wiki_base_url` | 知识库归档目标 |
 | `feishu.upload_folder_name` | 云盘临时上传文件夹名称（每次上传新建） |
+| `feishu.table_demand_url` / `table_library_url` | 可选：通知卡片「查看需求表 / 查看标准检索表」按钮地址；留空则隐藏对应按钮 |
 | `paths.downloads` / `monthly_exports` / `logs` / `state_file` | PDF 下载、月度托管导出 Excel、日志、Playwright 登录态路径 |
 | `paths.database` | SQLite 状态数据库，默认 `.cache/state.db` |
 | `browser.headless` / `slow_mo_ms` | 浏览器模式与慢动作调试 |
@@ -115,7 +116,7 @@ uv run --no-sync python -m app.main status --failed
 - **断点续跑**：SQLite 保存运行、需求条目、事件、文件归档、断点；未完成运行下次复用续跑。
 - **副作用保护**：下单/上传/移动/新增记录/通知禁止盲目重试；HTTP 按 `SAFE` / `NON_IDEMPOTENT` 分类；结果未知转入待人工核验或 `notify_state=unknown`。
 - **远端核验**：下单核验索取记录；归档按知识库节点/任务/文件/临时文件夹 token 与文件名逐级核验。
-- **通知与业务独立**：通知失败不改变成功状态，失败可补发；未知不自动重发。
+- **通知与业务独立**：飞书群通知统一为 Interactive Card 2.0（标题栏状态色、字段布局、时间、可选跳转按钮）；同一轮执行的多条成功结果合并为一张成功卡片，失败/待人工处理仍逐条通知；通知失败不改变成功状态，失败可补发并恢复原始标准信息、知识库链接与业务时间；未知不自动重发。示例与预览方法见 [docs/notification-cards.md](docs/notification-cards.md)。
 - **dry-run**：不建库、不写状态、不产生现场文件，不下单/下载/上传/回写，不实际发送通知。
 - **安全**：默认开启 HTTPS 证书校验；日志与异常信息不含密码/token/Webhook；现场采集跳过登录页面并脱敏 URL。
 

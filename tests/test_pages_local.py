@@ -38,6 +38,26 @@ def test_search_page_无结果返回0(page, fixture_uri):
     assert SearchPage(page).search("GB/T 19994-2026") == 0
 
 
+def test_search_page_多条结果精确匹配唯一并点击对应服务(page, fixture_uri):
+    page.goto(fixture_uri("site/frameset_search_multi.html"))
+    frame = _main_frame(page)
+    frame.wait_for_selector("#searchButton1")
+    search = SearchPage(page)
+    search.ensure_filters()
+    rows = search.search_rows("ISO 20567-1-2017")
+    assert len(rows) == 4
+    parsed = [parse_search_row("ISO 20567-1-2017", row) for row in rows]
+    assert [item.std_no for item in parsed] == [
+        "BS EN ISO 20567-1-2017",
+        "EN ISO 20567-1-2017",
+        "DIN EN ISO 20567-1-2017",
+        "ISO 20567-1-2017",
+    ]
+    assert [item.matched for item in parsed] == [False, False, False, True]
+    search.click_service(3)
+    assert frame.locator("#clicked").inner_text() == "row-4"
+
+
 def test_detail_page_读取全部数据行而非仅首行(page, fixture_uri):
     page.goto(fixture_uri("site/frameset_detail.html"))
     frame = _main_frame(page)

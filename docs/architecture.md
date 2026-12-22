@@ -45,7 +45,7 @@ app/
 ├─ adapters/
 │  ├─ captcha.py
 │  ├─ browser/      session.py / download.py / artifacts.py
-│  └─ feishu/       http.py / auth.py / bitable.py / wiki.py / message.py / client.py
+│  └─ feishu/       http.py / auth.py / bitable.py / wiki.py / message.py / card.py / client.py
 └─ modules/standard/
    ├─ models.py     Demand/StandardInfo/SearchCheck/DownloadResult/ArchiveResult/SendOutcome/
    │                SearchResultItem/StandardSearchResult/MonthlyChange 等
@@ -143,6 +143,8 @@ PowerShell 与计划任务仍按 0 / 非 0 判定成功失败。
 迁移：`PRAGMA user_version` 顺序应用；`v0→v1` 建表，`v1→v2` 增列并建索引（`demand_items(record_id/run_id)`、`events(run_id/record_id)`、`file_archives(status)`）。已有数据库迁移前用 SQLite 在线备份 API 生成 `<db>.bak.v<old>`。
 
 ## HTTP 重试策略（P2.5）
+
+通知卡片分层：`adapters/feishu/card.py` 构建通用 Interactive Card 2.0（标题/状态色/字段/清单链接/按钮/北京时间，含动态文本脱敏与 Markdown 转义）；`message.py` 提供 `send_text()`/`send_card()` 发送；`modules/standard/services/notify.py` 负责业务状态映射与可读原因；工作流只传业务上下文（标准号、名称、知识库链接、阶段、业务时间），不拼接卡片 JSON。同一轮执行的成功结果在 `workflow.run` 结束时合并为一张成功卡片；失败/待人工处理仍即时逐条发送。
 
 `adapters/feishu/http.py` 的 `RequestMode`：
 

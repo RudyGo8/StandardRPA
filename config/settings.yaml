@@ -14,6 +14,9 @@ feishu:
   wiki_parent_token: "K4EPwix8eiW6TLk2xQBc9cZCnFh"
   wiki_base_url: "https://aimagene.feishu.cn/wiki/"
   upload_folder_name: "RPA临时上传"
+  # 通知卡片「查看需求表 / 查看标准检索表」跳转地址（可选；留空则隐藏按钮）
+  table_demand_url: "https://aimagene.feishu.cn/wiki/VARYwd3sMiGabKkB8RycV2gangc?table=tblQA9KnRykPEbjr&view=vewwQr7raa"
+  table_library_url: "https://aimagene.feishu.cn/wiki/VARYwd3sMiGabKkB8RycV2gangc?table=tbl7ih1R1xKlc3KR&view=vew72NS78Z"
 
 paths:
   downloads: "downloads"

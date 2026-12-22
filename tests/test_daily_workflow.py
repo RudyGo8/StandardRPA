@@ -14,11 +14,13 @@ from app.modules.standard.models import (
     Demand,
     DownloadResult,
     SearchCheck,
+    SearchOutcome,
     SendOutcome,
     ServiceOutcome,
     StandardInfo,
 )
 from app.modules.standard.rules import build_file_identity, classify_search_count
+from app.modules.standard.services.notify import NotificationService
 from app.modules.standard.services.state import (
     RunStateStore,
     StoredArchive,
@@ -53,6 +55,12 @@ class FakeNotifier:
             return SendOutcome.UNKNOWN
         return SendOutcome.SENT if self.ok else SendOutcome.FAILED
 
+    def begin_alert_batch(self):
+        pass
+
+    def flush_alert_batch(self):
+        pass
+
     def no_demands(self, now):
         return self._record("no_demands", now)
 
@@ -68,39 +76,62 @@ class FakeNotifier:
     def unexpected_service(self, std_no):
         return self._record("unexpected_service", std_no)
 
-    def failed(self, std_no, exc):
+    def failed(self, std_no, exc, **kwargs):
         return self._record("failed", std_no, exc)
 
-    def failed_unexpected(self, std_no, exc):
+    def failed_unexpected(self, std_no, exc, **kwargs):
         return self._record("failed_unexpected", std_no, exc)
 
-    def needs_review(self, std_no, reason):
+    def needs_review(self, std_no, reason, **kwargs):
         return self._record("needs_review", std_no, reason)
 
-    def completed(self, std_no):
+    def completed(self, std_no, **kwargs):
         return self._record("completed", std_no)
+
+    def completed_batch(self, items, **kwargs):
+        return self._record("completed_batch", *(item.std_no for item in items))
 
     def login_failed(self):
         return self._record("login_failed")
 
 
 class FakeSearch:
-    def __init__(self, count: int = 1, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        count: int = 1,
+        error: Exception | None = None,
+        matched_index: int | None = None,
+        matched_std_no: str = "",
+    ) -> None:
         self.count = count
         self.error = error
+        self.matched_index = matched_index
+        self.matched_std_no = matched_std_no
         self.prepared = 0
         self.clicked = 0
+        self.clicked_indexes: list[int | None] = []
+        self.checked_names: list[str] = []
 
     def prepare(self):
         if self.error is not None:
             raise self.error
         self.prepared += 1
 
-    def check(self, std_no):
-        return SearchCheck(outcome=classify_search_count(self.count), count=self.count)
+    def check(self, std_no, std_name="", **kwargs):
+        self.checked_names.append(std_name)
+        outcome = classify_search_count(self.count)
+        if outcome is SearchOutcome.MULTIPLE and self.matched_index is not None:
+            outcome = SearchOutcome.MATCHED
+        return SearchCheck(
+            outcome=outcome,
+            count=self.count,
+            selected_index=self.matched_index,
+            selected_std_no=self.matched_std_no,
+        )
 
-    def click_service(self):
+    def click_service(self, index=None):
         self.clicked += 1
+        self.clicked_indexes.append(index)
 
 
 class FakeOrdering:
@@ -108,14 +139,16 @@ class FakeOrdering:
         self.outcome = outcome
         self.waited = 0
         self.ordered: list[str] = []
+        self.order_indexes: list[int | None] = []
         self.goto_count = 0
 
     def wait_service_outcome(self):
         self.waited += 1
         return self.outcome
 
-    def order(self, std_no):
+    def order(self, std_no, index=None):
         self.ordered.append(std_no)
+        self.order_indexes.append(index)
 
     def goto_request_records(self):
         self.goto_count += 1
@@ -332,6 +365,46 @@ def test_多个检索结果(tmp_path):
     assert notifier.events == [("multiple", ("GB/T 19994-2026",))]
 
 
+def test_多个检索结果精确匹配唯一则点击对应服务继续下单(tmp_path):
+    notifier = FakeNotifier()
+    search = FakeSearch(count=4, matched_index=3)
+    ordering = FakeOrdering(outcome=ServiceOutcome.ADDED)
+    workflow, parts = build_workflow(
+        tmp_path, notifier=notifier, search=search, ordering=ordering
+    )
+    result = workflow.process(make_demand(std_no="ISO 20567-1-2017"))
+    assert result.status is ItemStatus.SUCCESS
+    assert search.clicked == 1
+    assert search.clicked_indexes == [3]
+    assert ordering.ordered == ["ISO 20567-1-2017"]
+    assert parts["downloads"].calls == ["ISO 20567-1-2017"]
+    assert notifier.events == [("completed", ("ISO 20567-1-2017",))]
+
+
+def test_日常检索传递标准名称辅助字段(tmp_path):
+    search = FakeSearch(count=1)
+    workflow, _ = build_workflow(tmp_path, dry_run=True, search=search)
+    demand = make_demand()
+    workflow.process(demand)
+    assert search.checked_names == [demand.std_name]
+
+
+def test_名称辅助匹配后按实际标准号下单与下载(tmp_path):
+    search = FakeSearch(
+        count=20,
+        matched_index=12,
+        matched_std_no="BS EN IEC 61558-2-23-2025",
+    )
+    ordering = FakeOrdering(outcome=ServiceOutcome.ADDED)
+    workflow, parts = build_workflow(tmp_path, search=search, ordering=ordering)
+    result = workflow.process(make_demand(std_no="IEC 61558"))
+    assert result.status is ItemStatus.SUCCESS
+    assert ordering.ordered == ["BS EN IEC 61558-2-23-2025"]
+    assert ordering.order_indexes == [12]
+    assert parts["downloads"].calls == ["BS EN IEC 61558-2-23-2025"]
+    assert parts["writeback"].calls[0]["lookup_std_no"] == "IEC 61558"
+
+
 def test_已经索取(tmp_path):
     ordering = FakeOrdering(outcome=ServiceOutcome.REQUESTED)
     workflow, parts = build_workflow(tmp_path, ordering=ordering)
@@ -521,9 +594,13 @@ class FakeBitableForRun:
 class FakeMessageForRun:
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.cards: list[dict] = []
 
     def send_text(self, text: str) -> None:
         self.texts.append(text)
+
+    def send_card(self, card: dict) -> None:
+        self.cards.append(card)
 
 
 class FakeFeishuForRun:
@@ -590,8 +667,12 @@ def test_run_daily_无待处理需求发送通知(monkeypatch, tmp_path):
     feishu = FakeFeishuForRun([])
     _patch_run(monkeypatch, tmp_path, feishu)
     assert run_daily() == 0
-    assert len(feishu.message.texts) == 1
-    assert "无新标准需求出现" in feishu.message.texts[0]
+    assert len(feishu.message.cards) == 1
+    card = feishu.message.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜无新增需求"
+    assert card["header"]["template"] == "blue"
+    assert "当前暂无待处理的标准查新需求" in str(card)
+    assert feishu.message.texts == []
     # 非 dry-run 初始化数据库并结束运行
     with Database(tmp_path / "state.db") as db:
         rows = db.conn.execute("SELECT status FROM runs").fetchall()
@@ -602,6 +683,7 @@ def test_run_daily_无待处理需求_dry_run不发通知且不建库(monkeypatc
     feishu = FakeFeishuForRun([])
     cfg = _patch_run(monkeypatch, tmp_path, feishu)
     assert run_daily(dry_run=True) == 0
+    assert feishu.message.cards == []
     assert feishu.message.texts == []
     assert not cfg.database_path.exists()
 
@@ -627,9 +709,11 @@ def test_run_daily_登录失败发送告警并返回1(monkeypatch, tmp_path):
 
     monkeypatch.setattr(daily_module, "LoginService", FailingLoginService)
     assert run_daily() == 4
-    assert feishu.message.texts == [
-        "日常国行标准登录验证码AI识别失败，请重人工执行验证！"
-    ]
+    assert len(feishu.message.cards) == 1
+    card = feishu.message.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["template"] == "red"
+    assert "登录失败" in str(card)
     with Database(tmp_path / "state.db") as db:
         rows = db.conn.execute("SELECT status FROM runs").fetchall()
     assert [row["status"] for row in rows] == ["failed"]
@@ -648,14 +732,16 @@ def test_run_daily_登录失败_dry_run不发告警(monkeypatch, tmp_path):
 
     monkeypatch.setattr(daily_module, "LoginService", FailingLoginService)
     assert run_daily(dry_run=True) == 4
+    assert feishu.message.cards == []
     assert feishu.message.texts == []
 
 
 class TimeoutAfterOrder(FakeOrdering):
     """模拟下单请求已发出且远端成功，但响应超时。"""
 
-    def order(self, std_no):
+    def order(self, std_no, index=None):
         self.ordered.append(std_no)
+        self.order_indexes.append(index)
         raise BusinessError("等待下单响应超时")
 
 
@@ -727,6 +813,28 @@ def test_同一需求重复执行不重复下单上传回写通知(tmp_path):
         db.close()
 
 
+def test_知识库已有同名文件时复用归档不重复上传(tmp_path):
+    existing = ArchiveResult(
+        wiki_url="https://aimagene.feishu.cn/wiki/existing_node",
+        node_token="existing_node",
+    )
+    archive = FakeArchive(existing=existing)
+    workflow, parts = build_workflow(tmp_path, archive=archive)
+    result = workflow.process(make_demand())
+    assert result.status is ItemStatus.SUCCESS
+    assert archive.uploaded_find_calls == []
+    assert archive.calls == []
+    assert archive.move_calls == []
+    assert archive.folder_count == 0
+    assert len(archive.find_calls) == 1
+    assert archive.find_calls[0].startswith("GB_T 19994-2026")
+    assert parts["writeback"].calls[0]["wiki_url"] == existing.wiki_url
+    saved = parts["state"].get_archive(build_file_identity("GB/T 19994-2026"))
+    assert saved is not None
+    assert saved.status == "archived"
+    assert saved.wiki_node_token == "existing_node"
+
+
 def test_同一标准多条需求只下单下载上传一次(tmp_path):
     notifier = FakeNotifier()
     search = FakeSearch(count=1)
@@ -758,10 +866,124 @@ def test_同一标准多条需求只下单下载上传一次(tmp_path):
     assert len(downloads.calls) == 1
     assert len(archive.calls) == 1
     assert [call["record_id"] for call in writeback.calls] == ["rec_1", "rec_2"]
-    assert [name for name, _ in notifier.events] == ["completed", "completed"]
+    assert notifier.events == [
+        ("completed_batch", ("GB/T 19994-2026", "GB/T 19994-2026"))
+    ]
     assert (
         parts["state"].get_archive(build_file_identity("GB/T 19994-2026")) is not None
     )
+
+
+def test_一次运行多条成功合并为一张通知(tmp_path):
+    notifier = FakeNotifier()
+    workflow, parts = build_workflow(tmp_path, notifier=notifier)
+    demands = [
+        make_demand(f"rec_{index}", f"GB/T {index}-2026") for index in range(1, 6)
+    ]
+    result = workflow.run(demands)
+    assert result.ok_count == 5
+    assert notifier.events == [
+        (
+            "completed_batch",
+            tuple(f"GB/T {index}-2026" for index in range(1, 6)),
+        )
+    ]
+    assert all(item.notified for item in result.items)
+    for demand in demands:
+        item = parts["state"].get_item(parts["run_id"], demand.record_id)
+        assert item is not None and item.notified is True
+        assert item.notify_state == "sent"
+
+
+class FakeCardMessage:
+    def __init__(self) -> None:
+        self.cards: list[dict] = []
+
+    def send_card(self, card: dict) -> None:
+        self.cards.append(card)
+
+
+def _card_markdown(card: dict) -> str:
+    return "\n".join(
+        str(element.get("content", ""))
+        for element in card["body"]["elements"]
+        if element.get("tag") == "markdown"
+    )
+
+
+def test_一次运行多条待人工处理合并为一张卡片(tmp_path):
+    message = FakeCardMessage()
+    notifier = NotificationService(message)
+    search = FakeSearch(count=0)
+    workflow, _ = build_workflow(tmp_path, notifier=notifier, search=search)
+    result = workflow.run(
+        [
+            make_demand("rec_1", "GB/T 1-2020"),
+            make_demand("rec_2", "GB/T 2-2020"),
+            make_demand("rec_3", "GB/T 3-2020"),
+        ]
+    )
+    assert result.fail_count == 3
+    assert len(message.cards) == 1
+    card = message.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜待人工处理"
+    content = _card_markdown(card)
+    assert "**处理结果**：本次共 3 条标准待人工处理" in content
+    for index in range(1, 4):
+        assert f"- GB/T {index}-2020｜未检索到标准" in content
+
+
+def test_一次运行多条处理失败合并为一张卡片(tmp_path):
+    message = FakeCardMessage()
+    notifier = NotificationService(message)
+    downloads = FakeDownloads(tmp_path / "downloads", error=BusinessError("下载失败"))
+    workflow, _ = build_workflow(tmp_path, notifier=notifier, downloads=downloads)
+    result = workflow.run(
+        [make_demand("rec_1", "GB/T 1-2020"), make_demand("rec_2", "GB/T 2-2020")]
+    )
+    assert result.fail_count == 2
+    assert len(message.cards) == 1
+    card = message.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    content = _card_markdown(card)
+    assert "**处理结果**：本次共 2 条标准处理失败" in content
+    assert "- GB/T 1-2020｜下载失败" in content
+    assert "- GB/T 2-2020｜下载失败" in content
+
+
+def test_批量成功通知失败后下次合并补发(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run1 = state.begin_run(headless=True)
+        workflow, _ = build_workflow(
+            tmp_path,
+            notifier=FakeNotifier(ok=False),
+            state=state,
+            run_id=run1,
+        )
+        demands = [
+            make_demand("rec_1", "GB/T 1-2026"),
+            make_demand("rec_2", "GB/T 2-2026"),
+        ]
+        result = workflow.run(demands)
+        assert result.ok_count == 2
+        for demand in demands:
+            item = state.get_item(run1, demand.record_id)
+            assert item is not None
+            assert item.notified is False
+            assert item.notify_state == "failed"
+        state.finish_run(run1, "completed", total=2, ok=2)
+
+        run2 = state.begin_run(headless=True)
+        notifier2 = FakeNotifier()
+        assert retry_pending_notifications(state, run2, notifier2) == 2
+        assert notifier2.events == [("completed_batch", ("GB/T 1-2026", "GB/T 2-2026"))]
+        for demand in demands:
+            item = state.get_item(run1, demand.record_id)
+            assert item is not None and item.notified is True
+    finally:
+        db.close()
 
 
 def test_同一标准不同版本分别下单归档(tmp_path):

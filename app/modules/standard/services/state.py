@@ -33,6 +33,7 @@ class StoredItem:
     wiki_url: str
     fingerprint: str = ""
     notify_state: str = ""
+    updated_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,7 @@ class RunStateStore:
             wiki_url=row["wiki_url"],
             fingerprint=row["fingerprint"],
             notify_state=row["notify_state"],
+            updated_at=row["updated_at"],
         )
 
     def ensure_record(
@@ -426,6 +428,16 @@ class RunStateStore:
         return [self._row_to_item(row) for row in rows]
 
     # ---- events ----
+
+    def business_time(self, record_id: str) -> str:
+        """返回条目业务完成事件时间（用于补发卡片恢复原始业务时间）。"""
+        row = self._db.conn.execute(
+            "SELECT created_at FROM events WHERE record_id = ? "
+            "AND event_type IN ('written', 'hosted_deleted') "
+            "ORDER BY id DESC LIMIT 1",
+            (record_id,),
+        ).fetchone()
+        return str(row["created_at"]) if row is not None else ""
 
     def record_event(
         self,

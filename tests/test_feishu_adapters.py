@@ -464,6 +464,23 @@ def test_message_client_发送文本():
     assert http.modes[0] is RequestMode.NON_IDEMPOTENT
 
 
+def test_message_client_发送卡片():
+    http = RecordingHttp([{"code": 0, "msg": "success"}])
+    client = MessageClient(http, "https://open.feishu.cn/open-apis/bot/v2/hook/test")
+    card = {
+        "schema": "2.0",
+        "header": {"title": {"tag": "plain_text", "content": "日常标准查新｜查新成功"}},
+        "body": {"elements": []},
+    }
+    client.send_card(card)
+    method, url, body, headers = http.calls[0]
+    assert method == "POST"
+    assert url.endswith("/bot/v2/hook/test")
+    assert body == {"msg_type": "interactive", "card": card}
+    assert headers is None
+    assert http.modes[0] is RequestMode.NON_IDEMPOTENT
+
+
 def test_archive_service_分步归档返回链接(tmp_path):
     pdf = tmp_path / "标准.pdf"
     pdf.write_bytes(b"%PDF-1.4 test")

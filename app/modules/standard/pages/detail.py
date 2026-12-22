@@ -9,7 +9,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame, Locator, Page
 
 from app.adapters.browser import save_download, wait_frame
-from app.core.errors import BusinessError, RecordNotFoundError
+from app.core.errors import BusinessError, NoDownloadableFileError
 from app.core.logger import get_logger
 from app.modules.standard.models import StandardInfo
 from app.modules.standard.rules import standard_numbers_match
@@ -125,7 +125,7 @@ class DetailPage:
         try:
             self._download_button().wait_for(state="visible", timeout=timeout_s * 1000)
         except PlaywrightError as exc:
-            raise RecordNotFoundError(
+            raise NoDownloadableFileError(
                 f"等待「索取下载」出现超时（{timeout_s} 秒）"
             ) from exc
         log.info("「索取下载」已出现")

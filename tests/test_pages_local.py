@@ -5,7 +5,7 @@ from __future__ import annotations
 from app.modules.standard.models import StandardInfo
 from app.modules.standard.pages.detail import DetailPage
 from app.modules.standard.pages.search import SearchPage
-from app.modules.standard.rules import standard_numbers_match
+from app.modules.standard.rules import parse_search_row, standard_numbers_match
 
 
 def _main_frame(page):
@@ -23,7 +23,11 @@ def test_search_page_校正筛选条件并统计单条结果(page, fixture_uri):
     assert frame.locator("input[value='现行']").is_checked()
     assert frame.locator("input[value='未生效']").is_checked()
     assert not frame.locator("input[value='废止']").is_checked()
-    assert search.search("GB/T 19994-2026") == 1
+    rows = search.search_rows("GB/T 19994-2026")
+    assert len(rows) == 1
+    parsed = parse_search_row("GB/T 19994-2026", rows[0])
+    assert parsed.matched is True
+    assert parsed.status == "现行"
     search.click_service()
 
 

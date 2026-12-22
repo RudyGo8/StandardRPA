@@ -1,4 +1,4 @@
-"""SQLite 持久化基础设施：连接与版本化迁移。"""
+"""SQLite 持久化基础设施：连接、版本化迁移与备份恢复。"""
 
 from __future__ import annotations
 
@@ -81,6 +81,20 @@ DEFAULT_MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        # v2：业务字段指纹、通知状态、归档唯一标识链、运行任务名与待核验计数、查询索引
+        "ALTER TABLE runs ADD COLUMN task_name TEXT NOT NULL DEFAULT 'daily'",
+        "ALTER TABLE runs ADD COLUMN review_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE demand_items ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE demand_items ADD COLUMN notify_state TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE file_archives ADD COLUMN uploaded_file_token TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE file_archives ADD COLUMN wiki_task_id TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_demand_items_record ON demand_items(record_id)",
+        "CREATE INDEX IF NOT EXISTS idx_demand_items_run ON demand_items(run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_events_record ON events(record_id)",
+        "CREATE INDEX IF NOT EXISTS idx_file_archives_status ON file_archives(status)",
+    ),
 )
 
 
@@ -93,7 +107,8 @@ class Database:
         migrations: tuple[tuple[str, ...], ...] = DEFAULT_MIGRATIONS,
     ) -> None:
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if str(path) != ":memory:":
+            path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(path))
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -113,11 +128,30 @@ class Database:
             raise RuntimeError(
                 f"数据库版本 {current} 高于已支持的迁移数 {len(migrations)}"
             )
+        if 0 < current < len(migrations) and str(self.path) != ":memory:":
+            # 迁移前先做一致性备份，失败时保留原始数据库文件
+            backup = self.path.with_name(f"{self.path.name}.bak.v{current}")
+            self.backup(backup)
         for version in range(current + 1, len(migrations) + 1):
             with self._conn:
                 for statement in migrations[version - 1]:
                     self._conn.execute(statement)
                 self._conn.execute(f"PRAGMA user_version = {version}")
+
+    def backup(self, target: Path) -> Path:
+        """使用 SQLite 在线备份 API 将当前数据库备份到 target。"""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        dest = sqlite3.connect(str(target))
+        try:
+            with dest:
+                self._conn.backup(dest)
+        finally:
+            dest.close()
+        return target
+
+    def integrity_check(self) -> bool:
+        row = self._conn.execute("PRAGMA integrity_check").fetchone()
+        return bool(row) and str(row[0]).lower() == "ok"
 
     def close(self) -> None:
         self._conn.close()
@@ -127,3 +161,68 @@ class Database:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def backup_database(source: Path, target: Path) -> Path:
+    """备份 SQLite 数据库文件，并校验备份文件完整性。"""
+    if not source.is_file():
+        raise FileNotFoundError(f"数据库文件不存在: {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    src = sqlite3.connect(str(source))
+    dest = sqlite3.connect(str(target))
+    try:
+        try:
+            with dest:
+                src.backup(dest)
+            check = dest.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(f"备份失败: {type(exc).__name__}") from exc
+        if not check or str(check[0]).lower() != "ok":
+            raise RuntimeError(f"备份文件完整性检查失败: {target}")
+    finally:
+        src.close()
+        dest.close()
+    return target
+
+
+def restore_database(backup_path: Path, target: Path) -> Path | None:
+    """从备份恢复 SQLite 数据库。
+
+    恢复前校验备份完整性；若目标已存在，先将其另存为 `<target>.before-restore`。
+    返回恢复前原数据库的备份路径（目标原本不存在时返回 None）。
+    """
+    if not backup_path.is_file():
+        raise FileNotFoundError(f"备份文件不存在: {backup_path}")
+    src = sqlite3.connect(str(backup_path))
+    try:
+        try:
+            check = src.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(f"备份文件完整性检查失败: {backup_path}") from exc
+        if not check or str(check[0]).lower() != "ok":
+            raise RuntimeError(f"备份文件完整性检查失败: {backup_path}")
+        previous: Path | None = None
+        if target.exists():
+            previous = target.with_name(f"{target.name}.before-restore")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            prev_conn = sqlite3.connect(str(previous))
+            target_conn = sqlite3.connect(str(target))
+            try:
+                with prev_conn:
+                    target_conn.backup(prev_conn)
+            finally:
+                prev_conn.close()
+                target_conn.close()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        dest = sqlite3.connect(str(target))
+        try:
+            with dest:
+                src.backup(dest)
+            check = dest.execute("PRAGMA integrity_check").fetchone()
+            if not check or str(check[0]).lower() != "ok":
+                raise RuntimeError(f"恢复后数据库完整性检查失败: {target}")
+        finally:
+            dest.close()
+        return previous
+    finally:
+        src.close()

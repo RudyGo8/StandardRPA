@@ -56,4 +56,8 @@ def test_settings_包含新增配置项():
     assert cfg.ignore_https_errors is False
     assert cfg.cleanup_enabled is True
     assert cfg.cleanup_retention_days == 7
-    assert cfg.cleanup_remote_temp_folders is True
+    assert cfg.cleanup_remote_temp_folders is False
+    assert cfg.logging_format == "text"
+    assert cfg.logging_retention_days == 30
+    assert cfg.artifacts_enabled is True
+    assert cfg.artifacts_save_html is False

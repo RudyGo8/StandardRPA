@@ -10,6 +10,10 @@ from filelock import FileLock, Timeout
 from app.core.config import get_settings
 
 
+class LockError(RuntimeError):
+    """任务锁被其他实例占用。"""
+
+
 @contextmanager
 def run_lock(name: str) -> Iterator[None]:
     lock_file = get_settings().state_file.parent / f"{name}.lock"
@@ -19,4 +23,4 @@ def run_lock(name: str) -> Iterator[None]:
         with lock.acquire(timeout=0):
             yield
     except Timeout as exc:
-        raise RuntimeError(f"已有 {name} 任务在运行，本次退出") from exc
+        raise LockError(f"已有 {name} 任务在运行，本次退出") from exc

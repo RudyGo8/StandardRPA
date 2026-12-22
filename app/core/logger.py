@@ -1,14 +1,131 @@
-"""日志：同时写控制台和 logs/YYYYMMDD.log，统一 UTF-8。"""
+"""日志：控制台 + logs/YYYYMMDD.log，支持文本/JSON 与结构化上下文。"""
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import sys
-from datetime import date
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from app.core.config import get_settings
 
 _configured = False
+_CONTEXT: ContextVar[dict[str, object] | None] = ContextVar(
+    "standard_rpa_log_context", default=None
+)
+
+
+def _current_context() -> dict[str, object]:
+    return dict(_CONTEXT.get() or {})
+
+
+_CTX_KEYS = ("run_id", "task_name", "record_id", "standard_no")
+_EXTRA_KEYS = (
+    "event",
+    "stage",
+    "status",
+    "duration_ms",
+    "retry_count",
+    "error_type",
+    "error_code",
+)
+_LOG_FILE_RE = re.compile(r"^\d{8}\.log$")
+
+
+@contextmanager
+def log_context(**fields):
+    """在当前协程/线程上下文绑定结构化日志字段。"""
+    current = _current_context()
+    current.update(
+        {key: value for key, value in fields.items() if value not in (None, "")}
+    )
+    token = _CONTEXT.set(current)
+    try:
+        yield
+    finally:
+        _CONTEXT.reset(token)
+
+
+def current_log_context() -> dict[str, object]:
+    return _current_context()
+
+
+class _ContextFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        ctx = _CONTEXT.get() or {}
+        for key in _CTX_KEYS:
+            if not getattr(record, key, None):
+                setattr(record, key, ctx.get(key, ""))
+        return True
+
+
+class TextFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        extras = []
+        for key in (*_CTX_KEYS, *_EXTRA_KEYS):
+            value = getattr(record, key, "")
+            if value not in ("", None):
+                extras.append(f"{key}={value}")
+        return f"{base} [{' '.join(extras)}]" if extras else base
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, object] = {
+            "timestamp": self.formatTime(record, "%Y-%m-%d %H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        for key in (*_CTX_KEYS, *_EXTRA_KEYS):
+            value = getattr(record, key, None)
+            if value not in ("", None):
+                payload[key] = value
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def log_event(
+    logger: logging.Logger,
+    event: str,
+    *,
+    level: int = logging.INFO,
+    message: str = "",
+    **fields,
+) -> None:
+    """输出带 event 及结构化字段的日志。"""
+    logger.log(level, message or event, extra={"event": event, **fields})
+
+
+def cleanup_old_logs(
+    logs_dir: Path, retention_days: int, today: date | None = None
+) -> int:
+    """删除超过保留天数的 YYYYMMDD.log 日志文件，返回删除数量。"""
+    if retention_days <= 0 or not logs_dir.is_dir():
+        return 0
+    today = today or date.today()
+    cutoff = today - timedelta(days=retention_days)
+    removed = 0
+    for path in logs_dir.iterdir():
+        if not path.is_file() or not _LOG_FILE_RE.match(path.name):
+            continue
+        try:
+            log_date = datetime.strptime(path.stem, "%Y%m%d").date()
+        except ValueError:
+            continue
+        if log_date < cutoff:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def _setup() -> None:
@@ -16,23 +133,34 @@ def _setup() -> None:
     if _configured:
         return
 
-    get_settings().logs_dir.mkdir(parents=True, exist_ok=True)
-    log_file = get_settings().logs_dir / f"{date.today():%Y%m%d}.log"
+    try:
+        cfg = get_settings()
+    except Exception:
+        # 配置缺失时降级为仅控制台日志，便于 doctor/配置错误路径输出诊断信息
+        cfg = None
 
-    fmt = logging.Formatter(
-        "%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"
-    )
+    base_fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    if cfg is not None and cfg.logging_format == "json":
+        formatter: logging.Formatter = JsonFormatter()
+    else:
+        formatter = TextFormatter(base_fmt, "%Y-%m-%d %H:%M:%S")
+    ctx_filter = _ContextFilter()
 
     console = logging.StreamHandler(sys.stdout)
-    console.setFormatter(fmt)
-
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(fmt)
+    console.setFormatter(formatter)
+    console.addFilter(ctx_filter)
 
     root = logging.getLogger("standard_rpa")
     root.setLevel(logging.INFO)
     root.addHandler(console)
-    root.addHandler(file_handler)
+    if cfg is not None:
+        cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_old_logs(cfg.logs_dir, cfg.logging_retention_days)
+        log_file = cfg.logs_dir / f"{date.today():%Y%m%d}.log"
+        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler.setFormatter(formatter)
+        file_handler.addFilter(ctx_filter)
+        root.addHandler(file_handler)
     root.propagate = False
     _configured = True
 

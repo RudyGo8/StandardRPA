@@ -50,6 +50,15 @@ class ServiceOutcome(StrEnum):
     UNKNOWN = "unknown"
 
 
+class SendOutcome(StrEnum):
+    """通知发送结果；unknown 表示非幂等发送结果未知，不自动重发。"""
+
+    SENT = "sent"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    SKIPPED = "skipped"
+
+
 @dataclass(frozen=True)
 class DownloadResult:
     """PDF 下载结果：信息网编号/名称与保存路径。"""
@@ -65,3 +74,37 @@ class ArchiveResult:
     wiki_url: str
     node_token: str
     folder_token: str = ""
+
+
+@dataclass(frozen=True)
+class SearchResultItem:
+    """检索结果单行解析：原始文本、提取的编号/状态与精确匹配标记。"""
+
+    raw: str
+    std_no: str
+    status: str
+    matched: bool
+
+
+@dataclass(frozen=True)
+class StandardSearchResult:
+    """单个标准编号的只读检索结果。"""
+
+    std_no: str
+    outcome: str  # found / none / multiple / error
+    matched: bool
+    results: list[SearchResultItem]
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class MonthlyChange:
+    """月度标准查新比对结果。"""
+
+    std_no: str
+    change: str
+    previous_version: str = ""
+    current_version: str = ""
+    previous_status: str = ""
+    current_status: str = ""
+    detail: str = ""

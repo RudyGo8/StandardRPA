@@ -17,9 +17,21 @@ class Settings:
 
     def __init__(self) -> None:
         load_dotenv(ROOT / ".env")
-        raw = yaml.safe_load(
-            (ROOT / "config" / "settings.yaml").read_text(encoding="utf-8")
-        )
+        try:
+            raw = yaml.safe_load(
+                (ROOT / "config" / "settings.yaml").read_text(encoding="utf-8")
+            )
+        except OSError as exc:
+            raise RuntimeError(f"配置文件读取失败: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise RuntimeError("配置格式错误: settings.yaml 应为映射")
+        missing_sections = [
+            name
+            for name in ("site", "feishu", "paths", "browser", "task")
+            if name not in raw
+        ]
+        if missing_sections:
+            raise RuntimeError(f"配置缺少必要段落: {', '.join(missing_sections)}")
 
         site = raw["site"]
         feishu = raw["feishu"]
@@ -27,6 +39,8 @@ class Settings:
         browser = raw["browser"]
         task = raw["task"]
         cleanup = raw.get("cleanup") or {}
+        logging_cfg = raw.get("logging") or {}
+        artifacts_cfg = raw.get("artifacts") or {}
 
         # 密钥
         self.rpa_username: str = self._env("RPA_USERNAME")
@@ -66,12 +80,38 @@ class Settings:
         self.download_timeout_s: int = int(task.get("download_timeout_s", 180))
         self.record_wait_timeout_s: int = int(task.get("record_wait_timeout_s", 60))
 
+        if (
+            self.hostel_days <= 0
+            or self.download_timeout_s <= 0
+            or self.record_wait_timeout_s <= 0
+        ):
+            raise RuntimeError("task 超时/托管天数配置必须大于 0")
+
+        # 日志与异常现场
+        self.logging_format: str = str(logging_cfg.get("format", "text")).lower()
+        if self.logging_format not in ("text", "json"):
+            raise RuntimeError("logging.format 配置仅支持 text 或 json")
+        self.logging_retention_days: int = int(logging_cfg.get("retention_days", 30))
+        self.artifacts_enabled: bool = bool(artifacts_cfg.get("enabled", True))
+        self.artifacts_dir: Path = self._path(
+            artifacts_cfg.get("dir", "logs/artifacts")
+        )
+        self.artifacts_retention_days: int = int(artifacts_cfg.get("retention_days", 7))
+        self.artifacts_save_html: bool = bool(artifacts_cfg.get("save_html", False))
+
         # 清理策略：只清理归属明确且已完成处理的文件
         self.cleanup_enabled: bool = bool(cleanup.get("enabled", True))
         self.cleanup_retention_days: int = int(cleanup.get("retention_days", 7))
+        # 远端临时文件夹清理默认关闭，需显式开启
         self.cleanup_remote_temp_folders: bool = bool(
-            cleanup.get("remote_temp_folders", True)
+            cleanup.get("remote_temp_folders", False)
         )
+        if (
+            self.cleanup_retention_days < 0
+            or self.logging_retention_days < 0
+            or self.artifacts_retention_days < 0
+        ):
+            raise RuntimeError("retention_days 配置不能为负数")
 
     @staticmethod
     def _env(name: str) -> str:

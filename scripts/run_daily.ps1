@@ -1,12 +1,18 @@
-﻿# 日常查新任务启动脚本。
-# 用途：切换到项目根目录，设置 UTF-8 输出，调用 uv 执行 daily 子命令，
+﻿# 标准任务启动脚本（默认 daily，可运行 search/monthly/doctor/status/cleanup/backup）。
+# 用途：切换到项目根目录，设置 UTF-8 输出，调用 uv 执行任务，
 #       并把本次执行结果追加到 logs\run_daily.log（不依赖 Python）。
 # 账号与密钥只从 .env 读取，本脚本不保存任何凭据。
 
 [CmdletBinding()]
 param(
+    [ValidateSet("daily", "monthly", "search", "doctor", "status", "cleanup", "backup")]
+    [string]$Command = "daily",
     [switch]$Headful,   # 有头模式，便于观察浏览器和调试页面定位
-    [switch]$DryRun     # 只查流程不下单
+    [switch]$DryRun,    # daily: 只查流程不下单；cleanup: 仅预览
+    [string]$InputFile = "",   # search/monthly: 标准编号文件
+    [string]$Snapshot = "",    # monthly: 历史快照 JSON
+    [string]$Output = "",      # monthly/backup: 输出路径
+    [switch]$Json              # 以 JSON 输出（支持的子命令）
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,32 +44,41 @@ function Write-RunLog {
     }
 }
 
-# 4. 优先用 PATH 里的 uv；找不到时回退到本机固定安装位置。
-$uvExe = $null
-$uvCommand = Get-Command -Name "uv" -CommandType Application -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($uvCommand) {
-    $uvExe = $uvCommand.Source
-} elseif (Test-Path -LiteralPath "E:\Tools\uv-env\Scripts\uv.exe") {
-    $uvExe = "E:\Tools\uv-env\Scripts\uv.exe"
-}
-
+# 4. 定位 uv。
+. (Join-Path $PSScriptRoot "_common.ps1")
+$uvExe = Get-UvExecutable
 if (-not $uvExe) {
     Write-Host "错误：未找到 uv。请把 uv 加入 PATH，或确认 E:\Tools\uv-env\Scripts\uv.exe 存在。" -ForegroundColor Red
     Write-RunLog "exit=1 mode=uv-not-found error=未找到 uv"
     exit 1
 }
 
-# 5. 组装参数并执行。开关原样透传给 Python CLI。
-$uvArgs = @("run", "--no-sync", "python", "-m", "app.main", "daily")
+# 5. 组装参数并执行。按子命令只传递其支持的参数。
+$uvArgs = @("run", "--no-sync", "python", "-m", "app.main", $Command)
 $modeParts = @()
-if ($Headful) {
-    $uvArgs += "--headful"
-    $modeParts += "headful"
+if ($Command -eq "daily") {
+    if ($Headful) { $uvArgs += "--headful"; $modeParts += "headful" }
+    if ($DryRun) { $uvArgs += "--dry-run"; $modeParts += "dry-run" }
+} elseif ($Command -eq "search") {
+    if ($InputFile -ne "") { $uvArgs += @("--file", $InputFile) }
+    if ($Headful) { $uvArgs += "--headful"; $modeParts += "headful" }
+    if ($Json) { $uvArgs += "--json"; $modeParts += "json" }
+} elseif ($Command -eq "monthly") {
+    if ($InputFile -ne "") { $uvArgs += @("--file", $InputFile) }
+    if ($Snapshot -ne "") { $uvArgs += @("--snapshot", $Snapshot) }
+    if ($Output -ne "") { $uvArgs += @("--output", $Output) }
+    if ($Headful) { $uvArgs += "--headful"; $modeParts += "headful" }
+    if ($Json) { $uvArgs += "--json"; $modeParts += "json" }
+} elseif ($Command -eq "cleanup") {
+    if ($DryRun) { $uvArgs += "--dry-run"; $modeParts += "dry-run" }
+    if ($Json) { $uvArgs += "--json"; $modeParts += "json" }
+} elseif ($Command -eq "backup") {
+    if ($Output -ne "") { $uvArgs += @("--output", $Output) }
+} elseif ($Command -in @("doctor", "status")) {
+    if ($Json) { $uvArgs += "--json"; $modeParts += "json" }
 }
-if ($DryRun) {
-    $uvArgs += "--dry-run"
-    $modeParts += "dry-run"
+if ($Command -ne "daily") {
+    $modeParts = @("command=$Command") + $modeParts
 }
 $mode = if ($modeParts.Count -gt 0) { $modeParts -join "," } else { "default" }
 

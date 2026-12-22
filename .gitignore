@@ -20,3 +20,6 @@ downloads/
 
 # 原八爪鱼 RPA 流程快照，含真实凭据，禁止提交
 docs/rpa-source/
+backups/
+.coverage
+htmlcov/

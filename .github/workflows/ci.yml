@@ -6,7 +6,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -14,11 +18,19 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Check lockfile
+        run: uv lock --check
+
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Install Chromium
+      - name: Install Chromium (Linux)
+        if: runner.os == 'Linux'
         run: uv run playwright install --with-deps chromium
+
+      - name: Install Chromium (Windows)
+        if: runner.os == 'Windows'
+        run: uv run playwright install chromium
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -27,7 +39,22 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Compile check
-        run: uv run python -m compileall -q app
+        run: uv run python -m compileall -q app tests
+
+      - name: PowerShell syntax check (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $files = Get-ChildItem -Path scripts -Filter *.ps1
+          foreach ($file in $files) {
+            $errs = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              Write-Host "Syntax errors in $($file.Name)"
+              $errs | ForEach-Object { Write-Host $_ }
+              exit 1
+            }
+          }
 
       - name: Pytest
-        run: uv run pytest -q
+        run: uv run pytest -q --cov=app --cov-report=term

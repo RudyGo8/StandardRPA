@@ -113,3 +113,121 @@ def test_文件归档记录读写与清理字段():
         assert cleared.local_path == "" and cleared.upload_folder_token == ""
     finally:
         db.close()
+
+
+def test_advance_item_单事务更新阶段断点与事件():
+    db, store = _store()
+    try:
+        run_id = store.begin_run()
+        demand = _demand()
+        store.ensure_item(run_id, demand, "GB/T1-2020", "fp-1")
+        store.advance_item(
+            run_id,
+            demand.record_id,
+            "archived",
+            event_type="archived",
+            message="node_1",
+            status="success",
+            business_done=True,
+        )
+        item = store.get_item(run_id, demand.record_id)
+        assert item is not None
+        assert item.stage == "archived"
+        assert item.business_done is True
+        checkpoint = store.get_checkpoint(run_id)
+        assert checkpoint["last_stage"] == "archived"
+        events = store.list_events(run_id)
+        assert events[-1]["event_type"] == "archived"
+        assert events[-1]["message"] == "node_1"
+        assert store.count_events(run_id, "archived") == 1
+    finally:
+        db.close()
+
+
+def test_业务字段指纹变化重置需求处理状态():
+    db, store = _store()
+    try:
+        run_id = store.begin_run()
+        demand = _demand()
+        item = store.ensure_item(run_id, demand, "GB/T1-2020", "fp-1")
+        assert item.fingerprint == "fp-1"
+        store.advance_item(
+            run_id,
+            demand.record_id,
+            "done",
+            status="success",
+            business_done=True,
+            notified=True,
+            info_std_no="GB/T 1-2020",
+        )
+        assert store.get_completed_item(demand.record_id, "fp-1") is not None
+        assert store.get_completed_item(demand.record_id, "fp-2") is None
+
+        reset = store.ensure_item(run_id, demand, "GB/T1-2020", "fp-2")
+        assert reset.fingerprint == "fp-2"
+        assert reset.stage == "new"
+        assert reset.status == "pending"
+        assert reset.business_done is False
+        assert reset.notified is False
+        assert reset.info_std_no == ""
+    finally:
+        db.close()
+
+
+def test_旧版本指纹为空时回填指纹不重置进度():
+    db, store = _store()
+    try:
+        run_id = store.begin_run()
+        demand = _demand()
+        store.ensure_item(run_id, demand, "GB/T1-2020", "")
+        store.update_item(
+            run_id,
+            demand.record_id,
+            status="success",
+            business_done=True,
+            notified=True,
+        )
+        item = store.ensure_item(run_id, demand, "GB/T1-2020", "fp-new")
+        assert item.fingerprint == "fp-new"
+        assert item.business_done is True
+        assert item.status == "success"
+    finally:
+        db.close()
+
+
+def test_通知状态unknown不被自动补发():
+    db, store = _store()
+    try:
+        run_id = store.begin_run()
+        demand = _demand()
+        store.ensure_item(run_id, demand, "GB/T1-2020", "fp")
+        store.update_item(
+            run_id,
+            demand.record_id,
+            status="success",
+            business_done=True,
+            notified=False,
+            notify_state="unknown",
+            info_std_no="GB/T 1-2020",
+        )
+        assert store.pending_notifications() == []
+        pending_all = store.pending_notification_items()
+        assert [i.record_id for i in pending_all] == [demand.record_id]
+        assert pending_all[0].notify_state == "unknown"
+    finally:
+        db.close()
+
+
+def test_begin_run_按任务名恢复未完成运行():
+    db, store = _store()
+    try:
+        daily_run = store.begin_run(task_name="daily")
+        search_run = store.begin_run(task_name="search")
+        assert search_run != daily_run
+        assert store.begin_run(task_name="daily") == daily_run
+        store.finish_run(daily_run, "completed", review=2)
+        run = store.get_run(daily_run)
+        assert run["task_name"] == "daily"
+        assert run["review_count"] == 2
+    finally:
+        db.close()

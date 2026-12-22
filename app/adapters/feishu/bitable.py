@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.adapters.feishu.auth import FeishuAuth
-from app.adapters.feishu.http import BASE_URL, FeishuHttp
+from app.adapters.feishu.http import BASE_URL, FeishuHttp, RequestMode
 
 
 class BitableClient:
@@ -18,7 +18,7 @@ class BitableClient:
         return f"{BASE_URL}/bitable/v1/apps/{self._app_token}/tables/{table_id}/records"
 
     def search_records(self, table_id: str, conditions: list[dict]) -> list[dict]:
-        """按过滤条件分页查询数据表，返回全部记录。"""
+        """按过滤条件分页查询数据表（只读请求，可安全重试）。"""
         url = f"{self._records_url(table_id)}/search"
         headers = self._auth.headers()
         items: list[dict] = []
@@ -31,7 +31,9 @@ class BitableClient:
             }
             if page_token:
                 body["page_token"] = page_token
-            payload = self._http.request("POST", url, body=body, headers=headers)
+            payload = self._http.request(
+                "POST", url, body=body, headers=headers, mode=RequestMode.SAFE
+            )
             data = payload.get("data") or {}
             items.extend(data.get("items") or [])
             page_token = data.get("page_token")
@@ -39,15 +41,23 @@ class BitableClient:
                 return items
 
     def create_record(self, table_id: str, fields: dict) -> dict:
-        """新增一条记录。"""
+        """新增一条记录（非幂等写，结果未知时抛 OutcomeUnknownError）。"""
         url = self._records_url(table_id)
         return self._http.request(
-            "POST", url, body={"fields": fields}, headers=self._auth.headers()
+            "POST",
+            url,
+            body={"fields": fields},
+            headers=self._auth.headers(),
+            mode=RequestMode.NON_IDEMPOTENT,
         )
 
     def update_record(self, table_id: str, record_id: str, fields: dict) -> dict:
-        """按 record_id 更新记录字段。"""
+        """按 record_id 更新记录字段（PUT 幂等，可安全重试）。"""
         url = f"{self._records_url(table_id)}/{record_id}"
         return self._http.request(
-            "PUT", url, body={"fields": fields}, headers=self._auth.headers()
+            "PUT",
+            url,
+            body={"fields": fields},
+            headers=self._auth.headers(),
+            mode=RequestMode.SAFE,
         )

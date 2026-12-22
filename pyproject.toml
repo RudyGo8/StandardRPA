@@ -1,6 +1,6 @@
 [project]
 name = "standard-rpa"
-version = "0.4.0"
+version = "0.5.0"
 description = "标准查新自动化：替代八爪鱼 RPA 的轻量级 Python 工具"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,6 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
 

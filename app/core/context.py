@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -12,14 +13,17 @@ class ItemStatus(StrEnum):
     SUCCESS = "success"
     FAILED = "failed"
     SKIPPED = "skipped"
+    NEEDS_REVIEW = "needs_review"
 
 
 @dataclass(frozen=True)
 class TaskContext:
-    """一次任务运行的选项。"""
+    """一次任务运行的上下文选项。"""
 
     dry_run: bool = False
     headless: bool | None = None
+    task_name: str = "daily"
+    started_at: datetime = field(default_factory=datetime.now)
 
 
 @dataclass
@@ -59,5 +63,9 @@ class TaskResult:
         return self._count(ItemStatus.SKIPPED)
 
     @property
+    def review_count(self) -> int:
+        return self._count(ItemStatus.NEEDS_REVIEW)
+
+    @property
     def exit_code(self) -> int:
-        return 0 if self.fail_count == 0 else 1
+        return 0 if self.fail_count == 0 and self.review_count == 0 else 1

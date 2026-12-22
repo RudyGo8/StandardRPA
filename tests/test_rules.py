@@ -5,14 +5,25 @@ from __future__ import annotations
 import pytest
 
 from app.core.errors import BusinessError
-from app.modules.standard.models import SearchOutcome, ServiceOutcome, StandardInfo
+from app.modules.standard.models import (
+    SearchOutcome,
+    SearchResultItem,
+    ServiceOutcome,
+    StandardInfo,
+    StandardSearchResult,
+)
 from app.modules.standard.rules import (
     build_file_identity,
     build_pdf_filename,
     canonical_std_no,
     classify_search_count,
     classify_service_dialog,
+    compare_monthly_record,
+    demand_fingerprint,
+    extract_status,
+    extract_std_no,
     normalize_std_no,
+    parse_search_row,
     standard_numbers_match,
     standard_version,
     validate_pdf_for_archive,
@@ -109,3 +120,104 @@ def test_validate_pdf_for_archive_合法文件通过(tmp_path):
     pdf = tmp_path / "ok.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     validate_pdf_for_archive(pdf)
+
+
+def test_validate_pdf_for_archive_非法PDF格式被拒绝(tmp_path):
+    fake = tmp_path / "fake.pdf"
+    fake.write_bytes(b"not a pdf content")
+    with pytest.raises(BusinessError, match="有效的 PDF"):
+        validate_pdf_for_archive(fake)
+
+
+def test_demand_fingerprint_业务字段变化产生不同指纹():
+    created = __import__("datetime").datetime(2026, 12, 21, 9, 0)
+    base = demand_fingerprint("GB/T 1-2020", "标准A", created)
+    assert base == demand_fingerprint("gb/t 1-2020", " 标准A ", created)
+    assert base != demand_fingerprint("GB/T 1-2020", "标准B", created)
+    assert base != demand_fingerprint("GB/T 2-2020", "标准A", created)
+    assert base != demand_fingerprint("GB/T 1-2020", "标准A", created.replace(hour=10))
+
+
+def test_extract_std_no_与status():
+    raw = "1 现行 GB/T 19994-2026 自行车通用技术要求 服务"
+    assert extract_std_no(raw) == "GB/T 19994-2026"
+    assert extract_status(raw) == "现行"
+    assert extract_std_no("没有编号") == ""
+    assert extract_status("未知状态") == ""
+
+
+def test_parse_search_row_精确匹配():
+    raw = "1   现行   GB/T 19994-2026  自行车通用技术要求  服务"
+    item = parse_search_row("gb/t 19994—2026", raw)
+    assert item.matched is True
+    assert item.std_no == "GB/T 19994-2026"
+    assert item.status == "现行"
+    assert "  " not in item.raw
+
+    other = parse_search_row("GB/T 1", raw)
+    assert other.matched is False
+
+
+def _search_result(outcome, items=None, error=""):
+    items = items or []
+    return StandardSearchResult(
+        std_no="GB/T 3768-2017",
+        outcome=outcome,
+        matched=any(i.matched for i in items),
+        results=items,
+        error=error,
+    )
+
+
+def _item(std_no="GB/T 3768-2017", status="现行", matched=True, raw=None):
+    return SearchResultItem(
+        raw=raw or f"{status} {std_no} 标准名称",
+        std_no=std_no,
+        status=status,
+        matched=matched,
+    )
+
+
+def test_compare_monthly_record_各类变化():
+    query = "GB/T 3768-2017"
+    same = _search_result("found", [_item()])
+    assert compare_monthly_record(query, None, same).change == "new"
+    prev_same = {"std_no": query, "version": "2017", "status": "现行"}
+    assert compare_monthly_record(query, prev_same, same).change == "unchanged"
+
+    newer = _search_result("found", [_item(std_no="GB/T 3768-2024")])
+    assert compare_monthly_record(query, prev_same, newer).change == "version_changed"
+
+    abolished = _search_result("found", [_item(status="废止")])
+    assert compare_monthly_record(query, prev_same, abolished).change == "abolished"
+
+    superseded = _search_result(
+        "found",
+        [_item(status="废止", raw="废止 GB/T 3768-2017 被代替 替代标准")],
+    )
+    assert compare_monthly_record(query, prev_same, superseded).change == "superseded"
+
+    reinstated = _search_result("found", [_item(status="现行")])
+    prev_abolished = {"std_no": query, "version": "2017", "status": "废止"}
+    assert (
+        compare_monthly_record(query, prev_abolished, reinstated).change == "reinstated"
+    )
+
+    missing = _search_result("none")
+    assert compare_monthly_record(query, prev_same, missing).change == "not_found"
+
+    multiple = _search_result("multiple", [_item(matched=False)])
+    assert compare_monthly_record(query, prev_same, multiple).change == "multiple"
+
+    not_matched = _search_result(
+        "found", [_item(std_no="GB/T 9999-2017", matched=False)]
+    )
+    assert compare_monthly_record(query, prev_same, not_matched).change == "incomplete"
+
+    incomplete = _search_result("found", [_item(status="")])
+    assert compare_monthly_record(query, prev_same, incomplete).change == "incomplete"
+
+    errored = _search_result("error", error="页面超时")
+    change = compare_monthly_record(query, prev_same, errored)
+    assert change.change == "error"
+    assert change.detail == "页面超时"

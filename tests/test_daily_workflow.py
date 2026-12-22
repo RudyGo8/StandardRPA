@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from app.core.context import ItemResult, ItemStatus, TaskContext, TaskResult
 from app.core.database import Database
-from app.core.errors import BusinessError, LoginError
+from app.core.errors import BusinessError, LoginError, OutcomeUnknownError
 from app.modules.standard.models import (
     ArchiveResult,
     Demand,
     DownloadResult,
     SearchCheck,
+    SendOutcome,
     ServiceOutcome,
     StandardInfo,
 )
@@ -44,13 +42,16 @@ def make_demand(record_id: str = "rec_1", std_no: str = "GB/T 19994-2026") -> De
 
 
 class FakeNotifier:
-    def __init__(self, ok: bool = True) -> None:
+    def __init__(self, ok: bool = True, unknown: bool = False) -> None:
         self.ok = ok
+        self.unknown = unknown
         self.events: list[tuple[str, tuple]] = []
 
-    def _record(self, name: str, *args) -> bool:
+    def _record(self, name: str, *args):
         self.events.append((name, args))
-        return self.ok
+        if self.unknown:
+            return SendOutcome.UNKNOWN
+        return SendOutcome.SENT if self.ok else SendOutcome.FAILED
 
     def no_demands(self, now):
         return self._record("no_demands", now)
@@ -72,6 +73,9 @@ class FakeNotifier:
 
     def failed_unexpected(self, std_no, exc):
         return self._record("failed_unexpected", std_no, exc)
+
+    def needs_review(self, std_no, reason):
+        return self._record("needs_review", std_no, reason)
 
     def completed(self, std_no):
         return self._record("completed", std_no)
@@ -156,25 +160,53 @@ class FakeArchive:
     def __init__(
         self,
         error=None,
-        url: str = "https://aimagene.feishu.cn/wiki/wiki_token_1",
         existing: ArchiveResult | None = None,
+        existing_file: str | None = None,
+        move_error=None,
+        wait_error=None,
     ) -> None:
         self.error = error
-        self.url = url
         self.existing = existing
+        self.existing_file = existing_file
+        self.move_error = move_error
+        self.wait_error = wait_error
         self.calls: list[Path] = []
         self.find_calls: list[str] = []
+        self.uploaded_find_calls: list[tuple[str, str]] = []
+        self.folder_count = 0
+        self.move_calls: list[str] = []
+        self.wait_calls: list[str] = []
 
-    def archive(self, pdf_path):
+    def create_folder(self) -> str:
+        self.folder_count += 1
+        return f"folder_{self.folder_count}"
+
+    def find_uploaded_file(self, folder_token, file_name):
+        self.uploaded_find_calls.append((folder_token, file_name))
+        return self.existing_file
+
+    def upload(self, pdf_path, folder_token):
         self.calls.append(pdf_path)
         if self.error is not None:
             raise self.error
-        count = len(self.calls)
+        return f"file_{len(self.calls)}"
+
+    def move(self, file_token):
+        if self.move_error is not None:
+            raise self.move_error
+        self.move_calls.append(file_token)
+        return f"task_{len(self.move_calls)}"
+
+    def wait_move(self, task_id, folder_token=""):
+        self.wait_calls.append(task_id)
+        if self.wait_error is not None:
+            raise self.wait_error
+        count = len(self.wait_calls)
         node = "wiki_token" if count == 1 else f"wiki_token_{count}"
         return ArchiveResult(
             wiki_url=f"https://aimagene.feishu.cn/wiki/{node}",
             node_token=node,
-            folder_token=f"folder_{count}",
+            folder_token=folder_token,
         )
 
     def find_existing(self, file_name):
@@ -223,6 +255,7 @@ def build_workflow(
     state: RunStateStore | None = None,
     run_id: int | None = None,
     recovery=None,
+    artifacts=None,
 ) -> tuple[DailyWorkflow, dict]:
     downloads_dir = tmp_path / "downloads"
     parts = {
@@ -254,6 +287,7 @@ def build_workflow(
         state=state,
         run_id=run_id,
         recovery=recovery,
+        artifacts=artifacts,
     )
     parts.update(
         {
@@ -536,6 +570,11 @@ def make_cfg(tmp_path: Path) -> SimpleNamespace:
         cleanup_enabled=False,
         cleanup_retention_days=7,
         cleanup_remote_temp_folders=False,
+        artifacts_enabled=True,
+        artifacts_dir=tmp_path / "artifacts",
+        artifacts_retention_days=7,
+        artifacts_save_html=False,
+        login_url="https://example.invalid/login",
     )
 
 
@@ -543,7 +582,6 @@ def _patch_run(monkeypatch, tmp_path, feishu, session_cls=FailBrowserSession):
     cfg = make_cfg(tmp_path)
     monkeypatch.setattr(daily_module, "get_settings", lambda: cfg)
     monkeypatch.setattr(daily_module, "FeishuClient", lambda: feishu)
-    monkeypatch.setattr(daily_module, "run_lock", lambda name: contextlib.nullcontext())
     monkeypatch.setattr(daily_module, "BrowserSession", session_cls)
     return cfg
 
@@ -588,7 +626,7 @@ def test_run_daily_登录失败发送告警并返回1(monkeypatch, tmp_path):
             raise LoginError("登录失败")
 
     monkeypatch.setattr(daily_module, "LoginService", FailingLoginService)
-    assert run_daily() == 1
+    assert run_daily() == 4
     assert feishu.message.texts == [
         "日常国行标准登录验证码AI识别失败，请重人工执行验证！"
     ]
@@ -609,7 +647,7 @@ def test_run_daily_登录失败_dry_run不发告警(monkeypatch, tmp_path):
             raise LoginError("登录失败")
 
     monkeypatch.setattr(daily_module, "LoginService", FailingLoginService)
-    assert run_daily(dry_run=True) == 1
+    assert run_daily(dry_run=True) == 4
     assert feishu.message.texts == []
 
 
@@ -619,14 +657,6 @@ class TimeoutAfterOrder(FakeOrdering):
     def order(self, std_no):
         self.ordered.append(std_no)
         raise BusinessError("等待下单响应超时")
-
-
-class InterruptArchive(FakeArchive):
-    """模拟上传过程中进程被中断。"""
-
-    def archive(self, pdf_path):
-        self.calls.append(pdf_path)
-        raise KeyboardInterrupt
 
 
 class ExpiredOnceSearch(FakeSearch):
@@ -839,26 +869,41 @@ def test_下载完成后进程中断_重跑跳过下载继续归档(tmp_path):
     try:
         state = RunStateStore(db)
         run_id = state.begin_run()
-        downloads1 = FakeDownloads(tmp_path / "downloads")
-        archive1 = InterruptArchive()
-        wf1, _ = build_workflow(
-            tmp_path,
-            downloads=downloads1,
-            archive=archive1,
-            state=state,
-            run_id=run_id,
-        )
         demand = make_demand()
-        with pytest.raises(KeyboardInterrupt):
-            wf1.process(demand)
-        assert downloads1.calls == ["GB/T 19994-2026"]
-        item = state.get_item(run_id, demand.record_id)
-        assert item is not None and item.stage == "archiving"
-        archive_row = state.get_archive(build_file_identity("GB/T 19994-2026"))
-        assert archive_row is not None and archive_row.status == "archiving"
-        assert Path(archive_row.local_path).is_file()
-
-        downloads2 = FakeDownloads(tmp_path / "downloads")
+        downloads_dir = tmp_path / "downloads"
+        downloads_dir.mkdir()
+        pdf = downloads_dir / "GB_T_19994-2026.pdf"
+        pdf.write_bytes(b"%PDF-1.4 downloaded")
+        identity = build_file_identity("GB/T 19994-2026")
+        state.save_archive(
+            StoredArchive(
+                identity=identity,
+                std_no_normalized="GB/T19994-2026",
+                version="2026",
+                resolved_std_no="GB/T 19994-2026",
+                resolved_std_name="自行车通用技术要求",
+                file_name=pdf.name,
+                local_path=str(pdf),
+                sha256="",
+                file_size=pdf.stat().st_size,
+                status="downloaded",
+                wiki_url="",
+                wiki_node_token="",
+                upload_folder_token="",
+                archived_at="",
+                updated_at=now_iso(),
+            )
+        )
+        state.ensure_item(run_id, demand, "GB/T19994-2026")
+        state.update_item(
+            run_id,
+            demand.record_id,
+            stage="downloaded",
+            info_std_no="GB/T 19994-2026",
+            info_std_name="自行车通用技术要求",
+        )
+        assert state.begin_run() == run_id
+        downloads2 = FakeDownloads(downloads_dir)
         archive2 = FakeArchive()
         writeback2 = FakeWriteback()
         notifier2 = FakeNotifier()
@@ -874,7 +919,6 @@ def test_下载完成后进程中断_重跑跳过下载继续归档(tmp_path):
         second = wf2.process(demand)
         assert second.status is ItemStatus.SUCCESS
         assert downloads2.calls == []
-        assert archive2.find_calls == [Path(archive_row.local_path).name]
         assert len(archive2.calls) == 1
         assert len(writeback2.calls) == 1
         assert notifier2.events == [("completed", ("GB/T 19994-2026",))]
@@ -907,7 +951,7 @@ def test_上传成功后数据库未更新_重跑先核验远端并复用(tmp_pa
                 status="archiving",
                 wiki_url="",
                 wiki_node_token="",
-                upload_folder_token="",
+                upload_folder_token="folder_tracked",
                 archived_at="",
                 updated_at=now_iso(),
             )
@@ -920,12 +964,8 @@ def test_上传成功后数据库未更新_重跑先核验远端并复用(tmp_pa
             info_std_no="GB/T 19994-2026",
             info_std_name="自行车通用技术要求",
         )
-        existing = ArchiveResult(
-            wiki_url="https://aimagene.feishu.cn/wiki/wiki_existing",
-            node_token="wiki_existing",
-        )
         downloads2 = FakeDownloads(downloads_dir)
-        archive2 = FakeArchive(existing=existing)
+        archive2 = FakeArchive(existing_file="file_existing")
         writeback2 = FakeWriteback()
         notifier = FakeNotifier()
         wf2, _ = build_workflow(
@@ -940,14 +980,15 @@ def test_上传成功后数据库未更新_重跑先核验远端并复用(tmp_pa
         result = wf2.process(demand)
         assert result.status is ItemStatus.SUCCESS
         assert downloads2.calls == []
-        assert archive2.find_calls == [pdf.name]
+        assert archive2.uploaded_find_calls == [("folder_tracked", pdf.name)]
         assert archive2.calls == []
-        assert writeback2.calls[0]["wiki_url"] == existing.wiki_url
+        assert archive2.move_calls == ["file_existing"]
+        assert len(writeback2.calls) == 1
         updated = state.get_archive(identity)
         assert updated is not None
         assert updated.status == "archived"
-        assert updated.wiki_url == existing.wiki_url
-        assert updated.wiki_node_token == "wiki_existing"
+        assert updated.uploaded_file_token == "file_existing"
+        assert updated.wiki_url.endswith("/wiki_token")
     finally:
         db.close()
 
@@ -1074,6 +1115,9 @@ class FakeCleanupWiki:
     def __init__(self) -> None:
         self.deleted: list[str] = []
 
+    def list_folder_files(self, folder_token: str) -> list[dict]:
+        return []
+
     def delete_folder(self, folder_token: str) -> None:
         self.deleted.append(folder_token)
 
@@ -1115,8 +1159,374 @@ def test_run_daily_无需求时执行清理策略(monkeypatch, tmp_path):
     feishu = FakeFeishuForRun([], wiki=wiki)
     monkeypatch.setattr(daily_module, "get_settings", lambda: cfg)
     monkeypatch.setattr(daily_module, "FeishuClient", lambda: feishu)
-    monkeypatch.setattr(daily_module, "run_lock", lambda name: contextlib.nullcontext())
     monkeypatch.setattr(daily_module, "BrowserSession", FailBrowserSession)
     assert run_daily() == 0
     assert not old_file.exists()
     assert wiki.deleted == ["folder_old"]
+
+
+class FakeArtifacts:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def capture(self, **kwargs):
+        self.calls.append(kwargs)
+        return None
+
+
+def test_下单结果无法确认_进入待人工核验且不重复下单(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run_id = state.begin_run()
+        demand = make_demand()
+        notifier = FakeNotifier()
+        ordering1 = TimeoutAfterOrder()
+        wf1, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            ordering=ordering1,
+            downloads=FakeDownloads(tmp_path / "downloads"),
+            archive=FakeArchive(),
+            writeback=FakeWriteback(),
+            state=state,
+            run_id=run_id,
+        )
+        first = wf1.process(demand)
+        assert first.status is ItemStatus.FAILED
+        assert ordering1.ordered == ["GB/T 19994-2026"]
+
+        downloads2 = FakeDownloads(tmp_path / "downloads")
+        downloads2.find_result = None
+        ordering2 = FakeOrdering()
+        search2 = FakeSearch(count=1)
+        wf2, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            search=search2,
+            ordering=ordering2,
+            downloads=downloads2,
+            archive=FakeArchive(),
+            writeback=FakeWriteback(),
+            state=state,
+            run_id=run_id,
+        )
+        second = wf2.process(demand)
+        assert second.status is ItemStatus.NEEDS_REVIEW
+        assert search2.prepared == 0
+        assert ordering2.ordered == []
+        assert downloads2.find_calls == ["GB/T 19994-2026"]
+        item = state.get_item(run_id, demand.record_id)
+        assert item is not None
+        assert item.status == "needs_review"
+        assert item.stage == "ordering"
+        events = [e["event_type"] for e in state.list_events(run_id)]
+        assert "needs_review" in events
+        assert notifier.events[-1][0] == "needs_review"
+
+        # 再次运行仍只核验，不重复下单
+        search3 = FakeSearch(count=1)
+        ordering3 = FakeOrdering()
+        wf3, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            search=search3,
+            ordering=ordering3,
+            downloads=FakeDownloads(tmp_path / "downloads"),
+            archive=FakeArchive(),
+            writeback=FakeWriteback(),
+            state=state,
+            run_id=run_id,
+        )
+        third = wf3.process(demand)
+        assert third.status is ItemStatus.NEEDS_REVIEW
+        assert ordering3.ordered == []
+        assert search3.prepared == 0
+    finally:
+        db.close()
+
+
+def test_归档移动结果无法确认_进入待人工核验且不重复上传(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run_id = state.begin_run()
+        demand = make_demand()
+        downloads_dir = tmp_path / "downloads"
+        downloads_dir.mkdir()
+        pdf = downloads_dir / "GB_T_19994-2026.pdf"
+        pdf.write_bytes(b"%PDF-1.4 uploaded")
+        identity = build_file_identity("GB/T 19994-2026")
+        state.save_archive(
+            StoredArchive(
+                identity=identity,
+                std_no_normalized="GB/T19994-2026",
+                version="2026",
+                resolved_std_no="GB/T 19994-2026",
+                resolved_std_name="自行车通用技术要求",
+                file_name=pdf.name,
+                local_path=str(pdf),
+                sha256="",
+                file_size=pdf.stat().st_size,
+                status="moving",
+                wiki_url="",
+                wiki_node_token="",
+                upload_folder_token="folder_1",
+                archived_at="",
+                updated_at=now_iso(),
+                uploaded_file_token="file_1",
+                wiki_task_id="",
+            )
+        )
+        state.ensure_item(run_id, demand, "GB/T19994-2026")
+        state.update_item(
+            run_id,
+            demand.record_id,
+            stage="archiving",
+            info_std_no="GB/T 19994-2026",
+            info_std_name="自行车通用技术要求",
+        )
+        archive2 = FakeArchive(existing=None)
+        notifier = FakeNotifier()
+        wf2, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            downloads=FakeDownloads(downloads_dir),
+            archive=archive2,
+            writeback=FakeWriteback(),
+            state=state,
+            run_id=run_id,
+        )
+        result = wf2.process(demand)
+        assert result.status is ItemStatus.NEEDS_REVIEW
+        assert archive2.calls == []
+        assert archive2.move_calls == []
+        assert archive2.find_calls == [pdf.name]
+        assert notifier.events[-1][0] == "needs_review"
+        updated = state.get_archive(identity)
+        assert updated is not None and updated.status == "moving"
+    finally:
+        db.close()
+
+
+def test_上传结果未知_下次核验已上传文件后恢复(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run_id = state.begin_run()
+        demand = make_demand()
+        archive1 = FakeArchive(error=OutcomeUnknownError("上传响应丢失"))
+        notifier = FakeNotifier()
+        wf1, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            downloads=FakeDownloads(tmp_path / "downloads"),
+            archive=archive1,
+            writeback=FakeWriteback(),
+            state=state,
+            run_id=run_id,
+        )
+        first = wf1.process(demand)
+        assert first.status is ItemStatus.NEEDS_REVIEW
+        identity = build_file_identity("GB/T 19994-2026")
+        row = state.get_archive(identity)
+        assert row is not None
+        assert row.status == "archiving"
+        assert row.upload_folder_token == "folder_1"
+        assert row.uploaded_file_token == ""
+
+        downloads2 = FakeDownloads(tmp_path / "downloads")
+        archive2 = FakeArchive(existing_file="file_existing")
+        writeback2 = FakeWriteback()
+        wf2, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            downloads=downloads2,
+            archive=archive2,
+            writeback=writeback2,
+            state=state,
+            run_id=run_id,
+        )
+        second = wf2.process(demand)
+        assert second.status is ItemStatus.SUCCESS
+        assert downloads2.calls == []
+        assert archive2.calls == []
+        assert archive2.uploaded_find_calls == [("folder_1", row.file_name)]
+        assert archive2.move_calls == ["file_existing"]
+        assert len(writeback2.calls) == 1
+    finally:
+        db.close()
+
+
+def test_同一record业务字段变化后重新处理(tmp_path):
+    notifier = FakeNotifier()
+    search = FakeSearch(count=1)
+    ordering = FakeOrdering()
+    downloads = FakeDownloads(tmp_path / "downloads")
+    archive = FakeArchive()
+    writeback = FakeWriteback()
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run1 = state.begin_run()
+        wf1, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            search=search,
+            ordering=ordering,
+            downloads=downloads,
+            archive=archive,
+            writeback=writeback,
+            state=state,
+            run_id=run1,
+        )
+        first = wf1.process(make_demand(std_no="GB/T 19994-2026"))
+        assert first.status is ItemStatus.SUCCESS
+        state.finish_run(run1, "completed", total=1, ok=1)
+
+        run2 = state.begin_run()
+        assert run2 != run1
+        changed = Demand(
+            record_id="rec_1",
+            std_no="GB/T 19994-2026",
+            std_name="标准名称（变更）",
+            created=datetime.datetime(2026, 12, 21, 9, 0),
+        )
+        wf2, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            search=search,
+            ordering=ordering,
+            downloads=downloads,
+            archive=archive,
+            writeback=writeback,
+            state=state,
+            run_id=run2,
+        )
+        second = wf2.process(changed)
+        assert second.status is ItemStatus.SUCCESS
+        assert search.prepared == 1
+        assert ordering.ordered == ["GB/T 19994-2026"]
+        assert len(downloads.calls) == 1
+        assert len(archive.calls) == 1
+        assert len(writeback.calls) == 2
+        assert notifier.events.count(("completed", ("GB/T 19994-2026",))) == 2
+    finally:
+        db.close()
+
+
+def test_通知结果未知不再自动重发(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run1 = state.begin_run()
+        notifier1 = FakeNotifier(unknown=True)
+        wf1, _ = build_workflow(tmp_path, notifier=notifier1, state=state, run_id=run1)
+        demand = make_demand()
+        first = wf1.process(demand)
+        assert first.status is ItemStatus.SUCCESS
+        assert first.business_done is True
+        assert first.notified is False
+        item = state.get_item(run1, demand.record_id)
+        assert item is not None and item.notify_state == "unknown"
+        assert state.pending_notifications() == []
+        assert len(state.pending_notification_items()) == 1
+        state.finish_run(run1, "completed", total=1, ok=1)
+
+        run2 = state.begin_run()
+        notifier2 = FakeNotifier(unknown=True)
+        assert retry_pending_notifications(state, run2, notifier2) == 0
+        assert notifier2.events == []
+        wf2, _ = build_workflow(tmp_path, notifier=notifier2, state=state, run_id=run2)
+        duplicate = wf2.process(demand)
+        assert duplicate.status is ItemStatus.SUCCESS
+        assert duplicate.notified is False
+        assert notifier2.events == []
+        assert notifier1.events.count(("completed", ("GB/T 19994-2026",))) == 1
+    finally:
+        db.close()
+
+
+def test_回写结果未知_下次重跑恢复且不重复上传(tmp_path):
+    db = Database(tmp_path / "state.db")
+    try:
+        state = RunStateStore(db)
+        run_id = state.begin_run()
+        demand = make_demand()
+        notifier = FakeNotifier()
+        archive1 = FakeArchive()
+        writeback1 = FakeWriteback(error=OutcomeUnknownError("回写响应丢失"))
+        wf1, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            downloads=FakeDownloads(tmp_path / "downloads"),
+            archive=archive1,
+            writeback=writeback1,
+            state=state,
+            run_id=run_id,
+        )
+        first = wf1.process(demand)
+        assert first.status is ItemStatus.NEEDS_REVIEW
+
+        downloads2 = FakeDownloads(tmp_path / "downloads")
+        archive2 = FakeArchive()
+        writeback2 = FakeWriteback()
+        wf2, _ = build_workflow(
+            tmp_path,
+            notifier=notifier,
+            downloads=downloads2,
+            archive=archive2,
+            writeback=writeback2,
+            state=state,
+            run_id=run_id,
+        )
+        second = wf2.process(demand)
+        assert second.status is ItemStatus.SUCCESS
+        assert downloads2.calls == []
+        assert archive2.calls == []
+        assert len(archive2.wait_calls) == 0
+        assert len(writeback2.calls) == 1
+    finally:
+        db.close()
+
+
+def test_同一标准不同编号格式复用文件身份(tmp_path):
+    notifier = FakeNotifier()
+    workflow, parts = build_workflow(tmp_path, notifier=notifier)
+    result = workflow.run(
+        [
+            make_demand("rec_1", "GB/T 19994-2026"),
+            make_demand("rec_2", "gb/t 19994—2026"),
+        ]
+    )
+    assert [item.status for item in result.items] == [
+        ItemStatus.SUCCESS,
+        ItemStatus.SUCCESS,
+    ]
+    assert parts["search"].prepared == 1
+    assert len(parts["archive"].calls) == 1
+    assert len(parts["writeback"].calls) == 2
+
+
+def test_失败时采集现场_dry_run不采集(tmp_path):
+    artifacts = FakeArtifacts()
+    notifier = FakeNotifier()
+    downloads = FakeDownloads(tmp_path / "downloads", error=BusinessError("下载失败"))
+    workflow, _ = build_workflow(
+        tmp_path, notifier=notifier, downloads=downloads, artifacts=artifacts
+    )
+    result = workflow.process(make_demand())
+    assert result.status is ItemStatus.FAILED
+    assert len(artifacts.calls) == 1
+    assert artifacts.calls[0]["error_type"] == "BusinessError"
+    assert artifacts.calls[0]["std_no"] == "GB/T 19994-2026"
+
+    dry_artifacts = FakeArtifacts()
+    dry_workflow, _ = build_workflow(
+        tmp_path,
+        dry_run=True,
+        search=FakeSearch(error=BusinessError("检索失败")),
+        artifacts=dry_artifacts,
+    )
+    assert dry_workflow.process(make_demand()).status is ItemStatus.FAILED
+    assert dry_artifacts.calls == []

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from app.adapters.captcha import solve_captcha
@@ -19,16 +22,30 @@ class LoginPage:
         self.page = page
 
     def is_logged_in(self) -> bool:
-        """访问后台入口，靠跳转后的 URL 判定登录态；确认 frameset 已加载再返回。"""
+        """访问后台入口并等待真实业务 frame 出现，避免把失效外壳误判为已登录。"""
         cfg = get_settings()
         self.page.goto(cfg.root_url, wait_until="domcontentloaded", timeout=60000)
         if "admin!root.action" not in self.page.url:
             return False
-        # 后台是 iframe + frameset，未加载完就操作会拿不到 menuFrame/mainFrame
-        self.page.wait_for_function(
-            "() => !!document.querySelector('iframe#main_div_warp')", timeout=30000
-        )
-        return True
+        try:
+            # 后台是 iframe + frameset，未加载完就操作会拿不到 menuFrame/mainFrame
+            self.page.wait_for_function(
+                "() => !!document.querySelector('iframe#main_div_warp')",
+                timeout=30000,
+            )
+        except PlaywrightError:
+            return False
+        # 登录态失效时外壳仍可能存在，但内层 main.action 会返回 404/登录页，
+        # 因此必须等 menuFrame 与 mainFrame 真正出现才判定为已登录。
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if (
+                self.page.frame(name="menuFrame") is not None
+                and self.page.frame(name="mainFrame") is not None
+            ):
+                return True
+            self.page.wait_for_timeout(500)
+        return False
 
     def session_expired(self) -> bool:
         """页面或任意 frame 被重定向到登录页时，视为运行期间登录态失效。"""

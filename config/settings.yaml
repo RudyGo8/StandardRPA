@@ -32,9 +32,19 @@ task:
   download_timeout_s: 180     # 等待「索取下载」出现的超时
   record_wait_timeout_s: 60   # 下单后等待索取记录可查询的超时
 
+logging:
+  format: "text"          # text | json
+  retention_days: 30       # 日志文件保留天数
+
+artifacts:
+  enabled: true
+  dir: "logs/artifacts"     # 失败现场截图与元数据
+  retention_days: 7
+  save_html: false
+
 cleanup:
   enabled: true
   # 仅清理已归档（处理完成）且超过保留天数的文件；不删除无法确认归属的文件
   retention_days: 7
-  # 清理时同时删除本次应用创建并记录在案的飞书临时上传文件夹
-  remote_temp_folders: true
+  # 远端临时文件夹清理默认关闭；开启后仅删除记录在案且确认为空的文件夹
+  remote_temp_folders: false

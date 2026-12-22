@@ -1,63 +1,70 @@
-"""通知能力：飞书群消息；发送失败不影响业务状态。"""
+"""通知能力：飞书群消息；发送结果独立记录，失败/未知不影响业务状态。"""
 
 from __future__ import annotations
 
 import datetime
 
 from app.adapters.feishu.message import MessageClient
+from app.core.errors import OutcomeUnknownError
 from app.core.logger import get_logger
+from app.modules.standard.models import SendOutcome
 
 log = get_logger(__name__)
 
 
 class NotificationService:
-    """统一封装业务通知文案；发送失败只记日志并返回 False，dry-run 不实际发送。"""
+    """统一封装业务通知文案，返回发送结果（sent/failed/unknown/skipped）。"""
 
     def __init__(self, message: MessageClient, *, dry_run: bool = False) -> None:
         self._message = message
         self._dry_run = dry_run
 
-    def send(self, text: str) -> bool:
-        """发送群文本消息，返回是否发送成功；任何发送异常都被吞掉并记录日志。"""
+    def send(self, text: str) -> SendOutcome:
         if self._dry_run:
             log.info("[dry-run] 不发送飞书消息: %s", text)
-            return False
+            return SendOutcome.SKIPPED
         try:
             self._message.send_text(text)
-            return True
+            return SendOutcome.SENT
+        except OutcomeUnknownError:
+            log.warning("飞书通知发送结果未知: %s", text, exc_info=True)
+            return SendOutcome.UNKNOWN
         except Exception:
             log.warning("飞书告警发送失败: %s", text, exc_info=True)
-            return False
+            return SendOutcome.FAILED
 
-    def no_demands(self, now: datetime.datetime) -> bool:
+    def no_demands(self, now: datetime.datetime) -> SendOutcome:
         return self.send(
             f"日常外部国行标准{now:%Y-%m-%d %H:%M}已审查，无新标准需求出现！"
         )
 
-    def empty_std_no(self, created: datetime.datetime) -> bool:
+    def empty_std_no(self, created: datetime.datetime) -> SendOutcome:
         return self.send(
             f"采集表提交时间为{created:%Y-%m-%d %H:%M}的标准编号为空，请注意排查！"
         )
 
-    def not_found(self, std_no: str) -> bool:
+    def not_found(self, std_no: str) -> SendOutcome:
         return self.send(f"日常标准号{std_no}标准检索不到，请及时处理！")
 
-    def multiple(self, std_no: str) -> bool:
+    def multiple(self, std_no: str) -> SendOutcome:
         return self.send(f"日常标准号为 {std_no} 标准检索到多个服务，请人工审查执行！")
 
-    def unexpected_service(self, std_no: str) -> bool:
+    def unexpected_service(self, std_no: str) -> SendOutcome:
         return self.send(f"日常标准号{std_no}点击服务后未出现预期提示，请人工确认！")
 
-    def failed(self, std_no: str, exc: Exception) -> bool:
+    def failed(self, std_no: str, exc: Exception) -> SendOutcome:
         return self.send(f"日常标准号{std_no}处理失败：{exc}")
 
-    def failed_unexpected(self, std_no: str, exc: Exception) -> bool:
+    def failed_unexpected(self, std_no: str, exc: Exception) -> SendOutcome:
         return self.send(f"日常标准号{std_no}处理异常：{type(exc).__name__}")
 
-    def completed(self, std_no: str) -> bool:
+    def needs_review(self, std_no: str, reason: str) -> SendOutcome:
+        return self.send(f"日常标准号{std_no}操作结果未确认，请人工核验：{reason}")
+
+    def completed(self, std_no: str) -> SendOutcome:
         return self.send(
             f"日常标准检索-标准号为 {std_no} 的标准检索完成并上传知识库，请及时关注！"
         )
 
-    def login_failed(self) -> bool:
+    def login_failed(self) -> SendOutcome:
         return self.send("日常国行标准登录验证码AI识别失败，请重人工执行验证！")

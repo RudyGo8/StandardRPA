@@ -66,8 +66,8 @@ class SearchPage:
                 raise BusinessError(f"检索条件「{value}」复选框未找到") from exc
         log.info("检索条件已确认：现行=勾选，未生效=勾选，废止=不勾选")
 
-    def search(self, std_no: str) -> int:
-        """按标准编号检索，返回结果表中「服务」按钮数量（0 表示无结果）。"""
+    def _submit_search(self, std_no: str) -> Frame:
+        """填写关键词并提交检索，等待结果页与结果表加载完成。"""
         main = self._main()
         try:
             main.fill("#keyword", std_no)
@@ -90,18 +90,36 @@ class SearchPage:
                 }""",
                 timeout=30000,
             )
-            if "没有找到任何记录" in main.locator("body").inner_text():
-                log.warning("标准「%s」检索结果为空", std_no)
-                return 0
-            count = (
-                main.locator("table#mytable").first.locator("a#addCartButton").count()
-            )
         except PlaywrightError as exc:
             raise BusinessError(
                 f"检索标准「{std_no}」失败：结果页未加载或结构不符"
             ) from exc
-        log.info("标准「%s」检索到 %d 条结果", std_no, count)
-        return count
+        return main
+
+    def search_rows(self, std_no: str) -> list[str]:
+        """按标准编号检索，返回每个服务结果行的文本（无结果返回空列表）。"""
+        main = self._submit_search(std_no)
+        try:
+            if "没有找到任何记录" in main.locator("body").inner_text():
+                log.warning("标准「%s」检索结果为空", std_no)
+                return []
+            rows = main.locator("table#mytable tbody tr")
+            texts: list[str] = []
+            for index in range(rows.count()):
+                row = rows.nth(index)
+                if row.locator("a#addCartButton").count() == 0:
+                    continue
+                text = " ".join(row.inner_text().split())
+                if text:
+                    texts.append(text)
+        except PlaywrightError as exc:
+            raise BusinessError(f"检索标准「{std_no}」失败：结果页结构不符") from exc
+        log.info("标准「%s」检索到 %d 条结果", std_no, len(texts))
+        return texts
+
+    def search(self, std_no: str) -> int:
+        """按标准编号检索，返回结果表中「服务」按钮数量（0 表示无结果）。"""
+        return len(self.search_rows(std_no))
 
     def click_service(self) -> None:
         """点结果行里唯一的「服务」按钮；多行说明检索不唯一，直接报错。"""

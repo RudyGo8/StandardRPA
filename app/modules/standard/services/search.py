@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from app.modules.standard.models import SearchCheck
+from app.modules.standard.models import SearchCheck, SearchResultItem
 from app.modules.standard.pages.search import SearchPage
-from app.modules.standard.rules import classify_search_count
+from app.modules.standard.rules import classify_search_count, parse_search_row
 
 
 class SearchService:
@@ -22,6 +22,11 @@ class SearchService:
         """按标准编号检索并分类结果数量。"""
         count = self._page.search(std_no)
         return SearchCheck(outcome=classify_search_count(count), count=count)
+
+    def search_items(self, std_no: str) -> list[SearchResultItem]:
+        """只读检索并解析全部结果行（用于 search/monthly，不触发服务点击）。"""
+        rows = self._page.search_rows(std_no)
+        return [parse_search_row(std_no, row) for row in rows]
 
     def click_service(self) -> None:
         """点击结果行中唯一的「服务」按钮。"""

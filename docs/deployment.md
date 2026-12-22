@@ -86,7 +86,7 @@ notepad .env
 notepad config\settings.yaml
 ```
 
-关键字段：`site.login_url`、`site.root_url`、`feishu.app_token`、`feishu.table_demand`、`feishu.table_library`、`feishu.wiki_space_id`、`feishu.wiki_parent_token`、`feishu.wiki_base_url`、`feishu.upload_folder_name`、`paths.downloads`、`paths.logs`、`paths.state_file`、`paths.database`、`browser.headless`、`browser.slow_mo_ms`、`browser.ignore_https_errors`、`task.hostel_days`、`task.download_timeout_s`、`task.record_wait_timeout_s`、`cleanup.enabled`、`cleanup.retention_days`、`cleanup.remote_temp_folders`。
+关键字段：`site.login_url`、`site.root_url`、`feishu.app_token`、`feishu.table_demand`、`feishu.table_library`、`feishu.wiki_space_id`、`feishu.wiki_parent_token`、`feishu.wiki_base_url`、`feishu.upload_folder_name`、`paths.downloads`、`paths.logs`、`paths.state_file`、`paths.database`、`browser.headless`、`browser.slow_mo_ms`、`browser.ignore_https_errors`、`task.hostel_days`、`task.download_timeout_s`、`task.record_wait_timeout_s`、`logging.format`、`logging.retention_days`、`artifacts.enabled`、`artifacts.dir`、`artifacts.retention_days`、`artifacts.save_html`、`cleanup.enabled`、`cleanup.retention_days`、`cleanup.remote_temp_folders`。
 
 ### 2.6 试跑
 
@@ -102,7 +102,7 @@ uv run --no-sync python -m app.main daily --dry-run
 uv run --no-sync python -m app.main daily --headful --dry-run
 ```
 
-退出码 `0` 表示本次执行未产生失败项；非 `0` 表示有失败，具体见日志和飞书通知。
+退出码 `0` 表示本次执行未产生失败项；非 `0` 表示有失败，具体见日志和飞书通知。完整退出码约定（1 失败/待核验、2 参数错误、3 配置错误、4 登录失败、5 锁冲突、130 中断）见 [operations.md](operations.md)。
 
 ## 3. 手动运行
 
@@ -130,7 +130,7 @@ uv run --no-sync python -m app.main daily --headful
 uv run --no-sync python -m app.main daily --dry-run
 ```
 
-`monthly` 和 `search` 尚未实现，调用会提示并返回退出码 `2`。
+新增运维/只读命令：`search`（单条/批量只读检索）、`monthly`（只读快照比对）、`doctor`（离线自检）、`status`（运行状态查询）、`cleanup`（清理预览/执行）、`backup`/`restore`（数据库备份恢复）。参数见 `python -m app.main --help` 或 [operations.md](operations.md)。
 
 ## 4. 注册定时任务
 
@@ -171,7 +171,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_scheduled
 - 错过后尽快补跑（`StartWhenAvailable = True`）。
 - 不允许多实例，新实例直接忽略（`MultipleInstances = IgnoreNew`）。
 - 单次执行超时 2 小时（`ExecutionTimeLimit = 2:00:00`）。
-- 动作为 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<仓库>\scripts\run_daily.ps1"`。
+- 动作为 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<仓库>\scripts\run_daily.ps1"`。任务锁由执行器统一获取（`daily`/`search`/`monthly`/`cleanup`），重复启动会以退出码 `5` 退出。
 
 任务以 `-RunAsUser` 指定用户（默认当前用户）的**交互式令牌**运行，因此触发时该用户需要已登录。若需要“无论用户是否登录都运行”，要额外提供账号密码或改用服务账号，当前脚本未做这种配置。
 
@@ -213,6 +213,8 @@ Unregister-ScheduledTask -TaskName "StandardRPA-Daily" -Confirm:$false
 | `.cache\state.json` | Playwright 登录状态 |
 | `.cache\state.db` | SQLite 运行状态、幂等与断点数据 |
 | `.cache\daily.lock` | 进程互斥锁 |
+| `logs\artifacts\` | 失败现场截图与脱敏元数据（按 `artifacts.*` 配置） |
+| `backups\` | 数据库备份（`backup` 命令 / `scripts\backup_db.ps1`） |
 
 查看最近的日志：
 
@@ -330,3 +332,13 @@ Get-ScheduledTaskInfo -TaskName "StandardRPA-Daily" | Format-List LastRunTime, L
 ```powershell
 uv run playwright install chromium
 ```
+
+
+## 7. 初始化、升级与备份恢复
+
+- 初始化：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1`（执行 `uv sync`、安装 Chromium、按需从 `.env.example` 创建 `.env`（不覆盖已有）、运行 `doctor`）。
+- 自检：`uv run --no-sync python -m app.main doctor`（离线，不访问站点/飞书，不输出密钥内容）。
+- 备份：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\backup_db.ps1` 或 `python -m app.main backup`，默认输出到 `backups\state-时间戳.db` 并校验完整性。
+- 升级：拉取代码后执行 `uv sync` 与 `uv run playwright install chromium`；首次运行新版本时 SQLite 会自动迁移，迁移前生成 `.cache\state.db.bak.v<旧版本>`。
+- 回滚/恢复：`python -m app.main restore --from <备份文件> --confirm`；会先校验备份完整性并把当前库另存为 `<db>.before-restore`。数据库只保存本地状态，恢复后请先运行 `doctor`、`status`，再以 `daily --dry-run` 观察，正式运行会按幂等与远端核验规则执行，不会盲目重复下单/上传。
+- 清理：先 `cleanup --dry-run` 预览，再执行 `cleanup`；远端临时文件夹清理默认关闭，需在 `settings.yaml` 显式开启 `cleanup.remote_temp_folders`。

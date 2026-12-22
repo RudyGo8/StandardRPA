@@ -7,9 +7,10 @@ import time
 
 import pytest
 
-from app.core.errors import BusinessError
+from app.core.errors import BusinessError, OutcomeUnknownError
 from app.modules.standard.models import (
     SearchOutcome,
+    SendOutcome,
     ServiceOutcome,
     StandardInfo,
 )
@@ -397,7 +398,7 @@ class FakeMessage:
 def test_notification_发送成功():
     message = FakeMessage()
     service = NotificationService(message)
-    assert service.completed("GB/T 1-2020") is True
+    assert service.completed("GB/T 1-2020") is SendOutcome.SENT
     assert message.texts == [
         "日常标准检索-标准号为 GB/T 1-2020 的标准检索完成并上传知识库，请及时关注！"
     ]
@@ -406,13 +407,21 @@ def test_notification_发送成功():
 def test_notification_发送失败返回False不抛异常():
     message = FakeMessage(error=BusinessError("webhook 失败"))
     service = NotificationService(message)
-    assert service.failed("GB/T 1-2020", BusinessError("下载超时")) is False
+    assert (
+        service.failed("GB/T 1-2020", BusinessError("下载超时")) is SendOutcome.FAILED
+    )
+
+
+def test_notification_发送结果未知返回UNKNOWN():
+    message = FakeMessage(error=OutcomeUnknownError("响应丢失"))
+    service = NotificationService(message)
+    assert service.completed("GB/T 1-2020") is SendOutcome.UNKNOWN
 
 
 def test_notification_dry_run不发送():
     message = FakeMessage()
     service = NotificationService(message, dry_run=True)
-    assert service.completed("GB/T 1-2020") is False
+    assert service.completed("GB/T 1-2020") is SendOutcome.SKIPPED
     assert message.texts == []
 
 
@@ -530,3 +539,38 @@ def test_login_service_未失效不触发恢复(monkeypatch):
     assert LoginService(session).recover_if_expired() is False
     assert events == []
     assert session.saved == 0
+
+
+class FakeFramePage:
+    def __init__(self, frame_names):
+        self._frame_names = set(frame_names)
+        self.url = ""
+
+    def goto(self, url, **_kwargs):
+        self.url = "https://example.com/member/admin!root.action"
+
+    def wait_for_function(self, *_args, **_kwargs):
+        return True
+
+    def frame(self, name):
+        return object() if name in self._frame_names else None
+
+    def wait_for_timeout(self, _ms):
+        pass
+
+
+def test_login_page_登录态失效外壳不计为已登录(monkeypatch):
+    from app.modules.standard.pages import login as login_page_module
+    from app.modules.standard.pages.login import LoginPage
+
+    ticks = iter([0.0, 100.0])
+    monkeypatch.setattr(login_page_module.time, "monotonic", lambda: next(ticks))
+    page = FakeFramePage(frame_names=[])
+    assert LoginPage(page).is_logged_in() is False
+
+
+def test_login_page_业务frame齐全才判定已登录():
+    from app.modules.standard.pages.login import LoginPage
+
+    page = FakeFramePage(frame_names={"menuFrame", "mainFrame"})
+    assert LoginPage(page).is_logged_in() is True

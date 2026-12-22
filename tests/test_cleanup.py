@@ -11,9 +11,17 @@ from app.modules.standard.services.state import RunStateStore, StoredArchive, no
 
 
 class FakeWiki:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self, error: Exception | None = None, files: list[dict] | None = None
+    ) -> None:
         self.error = error
+        self.files = files or []
         self.deleted: list[str] = []
+
+    def list_folder_files(self, folder_token: str) -> list[dict]:
+        if self.error is not None:
+            raise self.error
+        return list(self.files)
 
     def delete_folder(self, folder_token: str) -> None:
         if self.error is not None:
@@ -88,10 +96,10 @@ def test_只清理已归档且归属明确的本地文件与记录在案的文�
             retention_days=7,
             remote_temp_folders=True,
         )
-        local_deleted, folders_deleted = service.run(now=now)
+        report = service.run(now=now)
 
-        assert local_deleted == 1
-        assert folders_deleted == 1
+        assert report.local_deleted == 1
+        assert report.folders_deleted == 1
         assert not old_file.exists()
         assert recent_file.exists()
         assert unknown_file.exists()
@@ -133,9 +141,9 @@ def test_关闭远端清理时不删除飞书临时文件夹(tmp_path):
             retention_days=7,
             remote_temp_folders=False,
         )
-        local_deleted, folders_deleted = service.run()
-        assert local_deleted == 1
-        assert folders_deleted == 0
+        report = service.run()
+        assert report.local_deleted == 1
+        assert report.folders_deleted == 0
         assert wiki.deleted == []
         assert state.get_archive("old").upload_folder_token == "folder_old"
     finally:
@@ -160,7 +168,74 @@ def test_远端删除失败保留记录不抛出(tmp_path):
             retention_days=7,
             remote_temp_folders=True,
         )
-        assert service.run() == (0, 0)
+        report = service.run()
+        assert report.local_deleted == 0
+        assert report.folders_deleted == 0
         assert state.get_archive("old").upload_folder_token == "folder_old"
+    finally:
+        db.close()
+
+
+def test_非空飞书临时文件夹跳过清理(tmp_path):
+    db = Database(Path(":memory:"))
+    try:
+        state = RunStateStore(db)
+        old_at = (datetime.datetime.now() - datetime.timedelta(days=10)).isoformat(
+            timespec="seconds"
+        )
+        state.save_archive(
+            _archive("old", upload_folder_token="folder_old", archived_at=old_at)
+        )
+        wiki = FakeWiki(files=[{"name": "人工文件.txt", "token": "x"}])
+        service = CleanupService(
+            state,
+            wiki,
+            downloads_dir=tmp_path / "downloads",
+            retention_days=7,
+            remote_temp_folders=True,
+        )
+        report = service.run()
+        assert report.folders_skipped_nonempty == 1
+        assert report.folders_deleted == 0
+        assert wiki.deleted == []
+        assert state.get_archive("old").upload_folder_token == "folder_old"
+    finally:
+        db.close()
+
+
+def test_清理预览不删除任何文件(tmp_path):
+    db = Database(Path(":memory:"))
+    try:
+        state = RunStateStore(db)
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        old_file = downloads / "old.pdf"
+        old_file.write_bytes(b"pdf")
+        old_at = (datetime.datetime.now() - datetime.timedelta(days=10)).isoformat(
+            timespec="seconds"
+        )
+        state.save_archive(
+            _archive(
+                "old",
+                local_path=str(old_file),
+                upload_folder_token="folder_old",
+                archived_at=old_at,
+            )
+        )
+        wiki = FakeWiki()
+        service = CleanupService(
+            state,
+            wiki,
+            downloads_dir=downloads,
+            retention_days=7,
+            remote_temp_folders=True,
+        )
+        report = service.run(preview=True)
+        assert report.local_candidates == 1
+        assert report.local_deleted == 0
+        assert report.folder_candidates == 1
+        assert report.folders_deleted == 0
+        assert old_file.exists()
+        assert wiki.deleted == []
     finally:
         db.close()

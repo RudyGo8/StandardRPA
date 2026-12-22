@@ -2,6 +2,31 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- P2.5 可靠性：
+  - 飞书 HTTP 按只读/幂等与非幂等分类（`RequestMode`）：非幂等写遇到网络异常/超时/5xx 抛 `OutcomeUnknownError`，仅限流等确定未执行场景重试。
+  - 归档改为分步持久化唯一标识：临时文件夹 token → 文件 token → 迁移 task_id → 知识库节点；重跑按文件夹内容/任务/节点逐级核验。
+  - 新增 `needs_review` 待人工核验状态（下单/上传/移动结果无法确认时不重复执行）与 `notify_state`（sent/failed/unknown）。
+  - 需求业务字段指纹（规范化编号 + 名称 + 提交时间，排除机器人/系统字段）：内容变化后不再被误跳过。
+  - SQLite v2 迁移：指纹、通知状态、归档 token、运行任务名、待核验计数与查询索引；迁移前自动备份；`advance_item` 单事务更新阶段/断点/事件；提供 `backup_database` / `restore_database`（完整性校验）。
+  - 下载文件名安全处理（Windows 保留名/非法字符/长度）与 `.part` 原子落盘；PDF 魔数校验。
+  - 远端临时文件夹清理默认关闭；删除前列出目录内容，非空跳过；`cleanup` 支持 `--dry-run` 预览与统计。
+- P3：`app/runtime` 显式任务注册表与统一执行器（锁、计时、日志上下文、异常→退出码、摘要）；新增退出码常量（配置 3 / 登录 4 / 锁 5 / 中断 130）。
+- P3.5：结构化日志（文本/JSON、run_id/task_name/record_id/standard_no/event/status/duration_ms 等字段）、日志保留清理、失败现场截图与脱敏元数据（登录页跳过、可配置保留期）。
+- P4：`search` 只读单条/批量检索（结果行解析、状态、精确匹配、JSON 输出）；`monthly` 只读快照比对（new/unchanged/version_changed/status_changed/abolished/reinstated/superseded/not_found/multiple/incomplete/error，不自动覆盖历史）。
+- P5：`doctor` 离线自检、`status` 状态查询、`cleanup` 清理命令、`backup` / `restore` 命令；PowerShell `_common.ps1`、`setup.ps1`、`backup_db.ps1` 与 `run_daily.ps1` 扩展命令支持；`scripts/benchmark.py` 本地基准。
+- P5.5：新增运行时、命令、日志、现场、检索/月度、故障注入等测试；CI 扩展为 Ubuntu + Windows 矩阵，增加锁文件检查、Windows PowerShell 语法检查与覆盖率统计。
+- P6：目录/配置/文档治理：更新 README、AGENTS、架构、业务规则、部署、运维、扩展、性能文档；`.gitignore` 忽略 `backups/`。
+
+### Changed
+
+- `run_daily` 任务锁改由统一执行器获取；登录失败退出码改为 4（PowerShell/计划任务仍按 0/非 0 判定）。
+- `NotificationService` 返回 `SendOutcome`（sent/failed/unknown/skipped），通知结果未知不再自动重发。
+- 浏览器默认开启 HTTPS 证书校验的配置项保持不变；归档/回写/通知均在状态机中显式落盘后再执行副作用。
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

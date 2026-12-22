@@ -1,155 +1,194 @@
 # 架构说明
 
-本文描述 StandardRPA 的分层结构、依赖方向、持久化与扩展点。项目保持模块化单体：单机运行、按需启动、执行完即退出，不引入 Web 框架、外部数据库服务、常驻进程或消息队列；本地状态使用标准库 `sqlite3`。
+StandardRPA 是轻量级模块化单体：单机运行、按需启动、执行完即退出；不引入 Web 框架、外部数据库服务、常驻进程或消息队列。本地状态使用标准库 `sqlite3`。
 
 ## 分层与依赖方向
 
 ```text
-app/main.py                            CLI 入口（参数解析、子命令分发）
+app/main.py                              CLI 入口（解析参数后按需加载运行时）
    │
-   └─► app/modules/standard/workflows  流程编排、断点续跑与幂等控制
-          │
-          ├─► app/modules/standard/services   业务能力
-          │      │
-          │      ├─► app/modules/standard/pages     站点页面对象
-          │      ├─► app/modules/standard/rules     业务规则（纯函数）
-          │      ├─► app/modules/standard/models    领域模型
-          │      └─► app/adapters/*                 外部系统适配
-          │
-          └─► app/core                        配置、日志、异常、锁、运行上下文、SQLite 基础设施
+   └─► app/runtime                        通用任务运行时
+          ├─ registry.py                  显式任务注册表（8 个任务）
+          └─ executor.py                  统一加锁、计时、日志上下文、异常→退出码、摘要
+                 │
+                 └─► app/modules/standard/workflows   业务流程编排
+                        │
+                        ├─► services               业务能力
+                        │     ├─► pages            站点页面交互与数据提取
+                        │     ├─► rules            业务规则（纯函数）
+                        │     ├─► models           领域模型
+                        │     └─► adapters/*       外部系统适配
+                        │
+                        └─► core                   配置、日志、异常、锁、上下文、SQLite、退出码
+   └─► app/commands                      运维命令（doctor/status/cleanup/backup/restore）
 ```
 
 依赖规则：
 
-- `core` 不依赖任何业务代码。
-- `adapters`（浏览器、飞书、验证码）只依赖 `core`，不依赖 `modules` 中的具体业务。
-- `pages` 只负责页面交互与页面数据提取，依赖 `adapters/browser`、`core` 和业务模型/规则。
-- `rules` 为纯函数，依赖 `models` 与 `core.errors`，不做 I/O。
-- `services` 组合 `pages` / `rules` / `adapters` / 状态仓库，实现可复用的业务能力。
-- `workflows` 只做步骤编排与状态机流转，不直接写选择器、不直接调 HTTP。
-- `models` 只放数据结构与枚举，不依赖其他业务模块。
+- `core` 不依赖业务模块。
+- `runtime` 只依赖 `core`，不感知国标编号、页面、飞书字段。
+- `adapters` 只依赖 `core`，不包含国标业务判断。
+- `pages` 只做站点交互与页面数据提取；业务判定集中在 `rules.py`。
+- `rules` 为纯函数（编号规范化、精确匹配、文件身份、指纹、检索/月度比对等）。
+- `services` 组合 `pages` / `rules` / `adapters` / 状态仓库。
+- `workflows` 只做流程编排与状态机流转。
+- `commands` 提供只读或运维入口，不绕过业务服务。
 
 ## 目录结构
 
 ```text
 app/
-├─ main.py                                # CLI 入口（--help 不加载配置）
-├─ core/
-│  ├─ config.py                           # .env + settings.yaml 延迟加载与校验（get_settings）
-│  ├─ logger.py                           # 控制台 + logs/YYYYMMDD.log
-│  ├─ lock.py                             # filelock 进程互斥
-│  ├─ errors.py                           # AppError → BusinessError / LoginError
-│  ├─ context.py                          # TaskContext / ItemResult / TaskResult
-│  └─ database.py                         # SQLite 连接与版本化迁移
+├─ main.py
+├─ core/            config / logger / lock / errors / context / database / exit_codes
+├─ runtime/         registry.py / executor.py
+├─ commands/        doctor.py / status.py / cleanup.py / backup.py
 ├─ adapters/
-│  ├─ captcha.py                          # 通义千问验证码识别（分类重试）
-│  ├─ browser/
-│  │  ├─ session.py                       # BrowserSession、wait_frame、登录态文件
-│  │  └─ download.py                      # Playwright 下载落盘
-│  └─ feishu/
-│     ├─ http.py                          # HTTP、分类重试（网络/429/限流码/可重试 5xx）、响应校验
-│     ├─ auth.py                          # tenant_access_token 获取与缓存
-│     ├─ bitable.py                       # 多维表格通用 API
-│     ├─ wiki.py                          # 云盘上传 + 移动到知识库 + 节点查找 + 临时文件夹删除
-│     ├─ message.py                       # 群机器人文本消息
-│     └─ client.py                        # 组合上述模块并管理 HTTP 生命周期
+│  ├─ captcha.py
+│  ├─ browser/      session.py / download.py / artifacts.py
+│  └─ feishu/       http.py / auth.py / bitable.py / wiki.py / message.py / client.py
 └─ modules/standard/
-   ├─ models.py                           # Demand / StandardInfo / SearchCheck / ArchiveResult 等
-   ├─ rules.py                            # 规范化与精确匹配、文件身份（含版本）、判定、校验
-   ├─ pages/                              # login / search / cart / detail 页面对象
-   ├─ services/
-   │  ├─ mapping.py                       # 国标业务飞书字段映射
-   │  ├─ demands.py                       # 待处理需求读取
-   │  ├─ login.py                         # 登录与运行中登录态有限恢复
-   │  ├─ search.py                        # 检索与结果判定
-   │  ├─ ordering.py                      # 服务结果等待与托管下单
-   │  ├─ download.py                      # 全行匹配、记录核验、PDF 下载
-   │  ├─ archive.py                       # PDF 归档与远端节点核验
-   │  ├─ writeback.py                     # 幂等回写标准检索表与需求表
-   │  ├─ notify.py                        # 群通知（失败不影响业务状态）
-   │  ├─ state.py                         # RunStateStore：运行/需求/事件/归档/断点
-   │  └─ cleanup.py                       # 已归档文件与飞书临时文件夹清理
-   └─ workflows/daily.py                  # daily 流程编排、断点续跑、幂等与清理
-tests/                                    # 自动化测试（默认不触达外部系统）
-└─ fixtures/site/                         # 本地静态测试页面
+   ├─ models.py     Demand/StandardInfo/SearchCheck/DownloadResult/ArchiveResult/SendOutcome/
+   │                SearchResultItem/StandardSearchResult/MonthlyChange 等
+   ├─ rules.py      规范化/精确匹配/版本与文件身份/需求指纹/检索解析/月度比对/PDF 校验
+   ├─ pages/        login / search / cart / detail
+   ├─ services/     mapping / demands / login / search / ordering / download /
+   │                archive / writeback / notify / state / cleanup
+   └─ workflows/    daily.py / search.py / monthly.py
+tests/              单元/服务/适配器/持久化/工作流/本地 Playwright/命令/运行时测试
+└─ fixtures/site/   本地静态测试页面
 ```
 
-## daily 业务流程映射
+## 任务运行时（P3）
 
-| 步骤 | 编排位置 | 服务/页面 |
-| --- | --- | --- |
-| 进程互斥 | `run_daily` | `core.lock.run_lock` |
-| 打开 SQLite、恢复未完成运行 | `run_daily` | `core.database.Database` + `RunStateStore.begin_run` |
-| 补发历史未送达完成通知 | `run_daily` | `retry_pending_notifications` + `NotificationService` |
-| 拉取待处理需求 | `run_daily` | `DemandService` + `mapping` |
-| 无需求通知 | `run_daily` | `NotificationService` |
-| 验证/复用登录态 | `run_daily` | `LoginService` → `LoginPage` → `adapters.captcha` |
-| 打开高级检索、校正筛选 | `DailyWorkflow` | `SearchService` → `SearchPage` |
-| 检索结果判定 | `DailyWorkflow` + `rules.classify_search_count` | `SearchService.check` |
-| dry-run 只读判定 | `DailyWorkflow._process_dry_run` | `TaskContext.dry_run`，不写库、不下单、不下载、不上传、不回写、不通知 |
-| 核验不确定下单结果 | `DailyWorkflow` | `OrderService.goto_request_records` + `DownloadService.find_record` |
-| 点击服务、等待提示、托管下单 | `DailyWorkflow` | `OrderService` + `rules.classify_service_dialog` + `CartPage` |
-| 查询记录并下载 PDF（全行精确匹配） | `DailyWorkflow` | `DownloadService` + `rules.standard_numbers_match` + `DetailPage` |
-| 归档知识库（核验远端同名节点） | `DailyWorkflow` | `ArchiveService` + `rules.validate_pdf_for_archive` + `WikiClient` |
-| 回写两张表（幂等） | `DailyWorkflow` | `WritebackService` + `mapping` + `BitableClient` |
-| 完成通知（独立于业务状态） | `DailyWorkflow` | `NotificationService` + `state.mark_notified` |
-| 清理已归档文件/临时文件夹 | `run_daily` | `CleanupService` |
+### 任务注册
 
-## 运行上下文与结果
+`app/runtime/registry.py` 用显式 `TaskSpec` 字典登记任务：`daily`、`monthly`、`search`、`doctor`、`status`、`cleanup`、`backup`、`restore`。每个任务声明名称、帮助、参数注册函数、执行函数与是否加锁。处理函数内部延迟导入业务模块，保证 `--help` 不加载配置/日志。
 
-- `TaskContext`：一次运行的选项（`dry_run`、`headless`）。
-- `ItemResult`：单条需求的 `status`（success / failed / skipped）、`business_done`、`notified`、`error`。
-- `TaskResult`：汇总整批 `ItemResult`，提供 `ok_count` / `fail_count` / `skip_count` 与 `exit_code`。
-- 通知发送失败时 `ItemResult.notified=False`，业务状态仍为 `SUCCESS`，退出码不受影响。
+### 统一执行器
 
-## 持久化与状态机
+`execute_task(task_name, func, use_lock)`：
 
-SQLite 数据库默认位于 `.cache/state.db`（`paths.database` 可配置），通过 `PRAGMA user_version` 顺序迁移。表结构：
+- 设置 `log_context(task_name=...)`。
+- 需要时通过 `run_lock` 获取任务锁（`daily`/`search`/`monthly`/`cleanup`），冲突返回 `5`。
+- 捕获 `KeyboardInterrupt` → `130`；`LoginError` → `4`；配置类 `RuntimeError` → `3`；`AppError`/其他异常 → `1`。
+- 记录耗时并输出 `task_finished` 结构化摘要事件。
 
-| 表 | 用途 |
+业务工作流不感知锁、计时、退出码映射等通用能力。
+
+### 退出码
+
+| 退出码 | 含义 |
 | --- | --- |
-| `runs` | 任务运行：时间、状态（running/completed/failed）、dry_run、总数与成功/失败/跳过计数 |
-| `demand_items` | 单条需求：record_id、标准编号、状态、阶段、business_done、notified、信息网编号/名称、知识库链接、错误信息 |
-| `events` | 执行事件：运行、需求、事件类型、消息与时间 |
-| `file_archives` | 文件归档：identity（规范化编号 + 版本）、解析后的编号/名称、本地路径、SHA-256、状态、知识库链接与节点、临时文件夹 token、归档时间 |
-| `checkpoints` | 断点状态：每个运行最近处理的需求与阶段 |
+| 0 | 成功或无待处理需求 |
+| 1 | 存在失败项、待核验项或运行异常 |
+| 2 | 参数/子命令错误（argparse） |
+| 3 | 配置错误（缺少环境变量/配置非法） |
+| 4 | 登录失败（重试后仍失败） |
+| 5 | 任务锁冲突 |
+| 130 | 被人工中断（Ctrl+C） |
 
-需求阶段：`new → ordering → ordered → downloading → downloaded → archiving → archived → writing → written → done`。
+PowerShell 与计划任务仍按 0 / 非 0 判定成功失败。
 
-文件归档状态：`downloaded → archiving → archived`。
+## daily 业务流程与状态机
 
-- dry-run 不创建数据库、不写任何状态。
-- 存在 `status='running'` 的未完成运行时，`begin_run` 复用该运行继续执行；正常结束标记 `completed`，顶层异常标记 `failed`。
+### 阶段（demand_items.stage）
 
-## 异常与重试策略
+`new → ordering → ordered → downloading → downloaded → archiving → archived → writing → written → done`
 
-- `AppError` 为应用异常基类，`BusinessError` 表示页面结构、数据或接口业务错误（不重试），`LoginError` 表示登录重试后仍失败。
-- `tenacity` 只用于 `adapters/feishu/http.py` 与 `adapters/captcha.py` 的分类重试：网络异常、HTTP 408/429、飞书限流码 99991400、可重试 5xx（500/502/503/504）；其他 4xx、501 等业务错误不重试。
-- 飞书 Webhook 响应同时兼容 `code` 与 `StatusCode` 两种成功码字段。
-- 安全副作用（下单、上传）不盲目重试：执行前先落盘不确定阶段，重跑时先核验远端结果（索取记录 / 知识库同名节点），确认未执行才再次执行。
-- 运行期间登录态失效：`LoginService.recover_if_expired` 检测页面/frame 跳转到登录页后重新登录，默认最多恢复 2 次；恢复后由工作流重试当前需求，恢复失败按登录失败告警。
-- `DailyWorkflow.process` 捕获单条异常（`BusinessError` / `PlaywrightError` / 其他 `Exception`），记录日志与状态并返回失败结果，不中断后续记录；`LoginError` 向上交给 `run_daily` 发送登录失败告警并返回 1。
-- 清理、通知失败只记录日志，不改变业务结果。
+`ordering` 在**真正下单前**落盘；`archiving/moving` 等归档子状态保存在 `file_archives.status`。
 
-## 清理策略
+### 单条需求流程
 
-配置位于 `config/settings.yaml` 的 `cleanup` 节：
+1. 空编号：告警、记录失败。
+2. 计算业务字段指纹；同一 `record_id` + 指纹一致且业务已完成 → 跳过业务；仅补发未送达通知；指纹变化则重置条目重新处理。
+3. 若文件归档记录已有解析信息（`downloaded/archiving/moving/archived`）→ 跳过检索与下单，复用文件状态。
+4. 检索与下单：
+   - 正常流程：高级检索 → 筛选校正 → 服务按钮数判定 → 点击服务 → 等待加购提示。
+   - `ADDED`：先 `advance_item(stage=ordering)`，再下单；成功后 `ordered`。
+   - `REQUESTED`：直接 `ordered`。
+   - 恢复时若 stage=`ordering`（上次下单结果不确定）：进入索取记录核验；找到记录 → 继续下载；找不到 → **待人工核验（needs_review）**，不重复下单。
+   - stage=`ordered/downloading` 且无归档记录：直接去索取记录继续。
+5. 下载：已有本地文件且 SHA-256 匹配则复用；否则下载并保存文件归档记录（含规范化编号、版本、解析编号/名称、文件路径、SHA-256、大小）。
+6. 归档（分步持久化唯一标识）：
+   - `downloaded` → 校验 PDF（存在/非空/魔数/≤20MB）→ `archiving`；
+   - 创建云盘临时文件夹 → 持久化 `upload_folder_token`；
+   - 上传文件 → 持久化 `uploaded_file_token`；若本地状态未更新，重跑先在**本应用创建的临时文件夹**内按文件名核验并复用；
+   - 移动知识库：先置 `moving` → 获取 `wiki_task_id` 并持久化 → 轮询任务得到 `wiki_node_token/wiki_url` → `archived`；
+   - `moving` 且无 task_id（移动响应未知）：按知识库文件名核验；核验不到 → **待人工核验**，不盲目重新移动/上传；
+   - 旧版缺少唯一标识的 `archiving`：按知识库文件名核验，核验不到 → 待人工核验。
+7. 回写：`writing` → 更新/新增标准检索表（先按原始编号查，未命中再按信息网编号查，避免重复记录）→ 更新需求表完成状态 → `written`、`business_done=1`。
+8. 完成通知：独立于业务状态；`notified/notify_state` 记录结果：
+   - `SENT` → `notify_state=sent`，按 `record_id+fingerprint` 去重；
+   - `FAILED` → `notify_state=failed`，下次运行或历史补发队列重试；
+   - `UNKNOWN`（非幂等通知响应丢失）→ `notify_state=unknown`，**不再自动重发**，由状态查询展示待人工确认；
+   - 通知失败不影响 `SUCCESS` 业务结果与退出码。
 
-- `enabled`：默认开启。
-- `retention_days`：默认 7 天。
-- `remote_temp_folders`：默认开启。
+### 幂等与恢复
 
-仅清理 `file_archives` 中状态为 `archived` 且超过保留天数的记录；本地文件要求路径真实位于 `paths.downloads` 内；远端仅删除本次应用记录在案的 `upload_folder_token`。无法确认归属的未知文件/文件夹不清理。
+- **需求级幂等**：`record_id` + 业务字段指纹（规范化标准编号 + 标准名称 + 提交时间；排除 record_id、是否完成、标准链接、created_time 等机器人/系统字段）。
+- **文件级幂等**：`identity = 规范化标准编号（含年份）|年份版本`；同标准不同格式视为同一身份，不同年份版本视为不同文件。
+- **断点续跑**：状态 `running` 的运行下次启动复用同一 `run_id`；按条目 `stage` 与文件归档状态继续。
+- **副作用保护**：下单、上传、移动、创建记录、发送通知均按非幂等操作处理；HTTP 层禁止盲目重试。
+
+### SQLite 数据模型（v2）
+
+| 表 | 关键字段 |
+| --- | --- |
+| `runs` | id, task_name, started_at, finished_at, status, dry_run, headless, total, ok_count, fail_count, skip_count, review_count |
+| `demand_items` | run_id, record_id, std_no, std_no_normalized, std_name, fingerprint, status, stage, business_done, notified, notify_state, error, info_std_no, info_std_name, wiki_url, updated_at；UNIQUE(run_id, record_id) |
+| `events` | run_id, record_id, event_type, message, created_at |
+| `file_archives` | identity(PK), std_no_normalized, version, resolved_std_no, resolved_std_name, file_name, local_path, sha256, file_size, status, wiki_url, wiki_node_token, upload_folder_token, uploaded_file_token, wiki_task_id, archived_at, updated_at |
+| `checkpoints` | run_id(PK), last_record_id, last_stage, updated_at |
+
+迁移：`PRAGMA user_version` 顺序应用；`v0→v1` 建表，`v1→v2` 增列并建索引（`demand_items(record_id/run_id)`、`events(run_id/record_id)`、`file_archives(status)`）。已有数据库迁移前用 SQLite 在线备份 API 生成 `<db>.bak.v<old>`。
+
+## HTTP 重试策略（P2.5）
+
+`adapters/feishu/http.py` 的 `RequestMode`：
+
+| 模式 | 适用范围 | 网络异常/超时 | HTTP 429/限流码 99991400 | 408/500/502/503/504 | 其他 4xx/501 |
+| --- | --- | --- | --- | --- | --- |
+| `SAFE` | 只读查询、幂等写（PUT 更新、DELETE、token 获取、任务轮询） | 重试（tenacity 3 次退避） | 重试 | 重试 | 抛 `BusinessError` |
+| `NON_IDEMPOTENT` | 创建记录/文件夹、上传文件、移动知识库、发送群消息 | 抛 `OutcomeUnknownError`，不重试 | 重试（请求被拒绝未执行） | 抛 `OutcomeUnknownError`，不重试 | 抛 `BusinessError` |
+
+`OutcomeUnknownError` 由工作流转为 `NEEDS_REVIEW`（待人工核验）或由通知服务记录 `notify_state=unknown`。
+
+## 日志与异常现场（P3.5）
+
+- 统一 `get_logger(__name__)`；`log_context` 绑定 `run_id/task_name/record_id/standard_no`；`log_event` 输出结构化事件字段。
+- `logging.format` 支持 `text`（默认，人类可读）或 `json`（每行一个 JSON）；日志文件 `logs/YYYYMMDD.log`，超过 `logging.retention_days` 的日志在启动时清理。
+- 失败现场：`ArtifactService` 在非 dry-run 失败时按配置保存截图与脱敏元数据（URL 去掉查询参数/片段），登录页面（URL 含 login/passport 或匹配登录页前缀）不采集；`artifacts.save_html` 默认关闭；超过 `artifacts.retention_days` 自动清理；采集失败只记日志。
+- 日志与异常信息不得包含密码、Token、Cookie、App Secret、Webhook URL。
+
+## 清理策略（P2.5）
+
+`cleanup` 配置：`enabled`（默认 true）、`retention_days`（默认 7）、`remote_temp_folders`（默认 **false**）。
+
+- 仅处理 `file_archives.status='archived'` 且 `archived_at` 早于保留期的记录。
+- 本地文件：真实路径必须位于 `paths.downloads` 内才删除；清理后清空 `local_path`。
+- 远端文件夹：默认关闭；开启后删除前重新列出文件夹内容，存在任何文件则跳过（禁止递归删除未知内容），仅删除本应用记录在案的 `upload_folder_token` 且为空的文件夹。
+- 支持 `cleanup --dry-run` 预览；清理失败只记日志，不影响任务结果。
+
+## 检索与月度查新（P4）
+
+- `search`：只读单条/批量检索。复用 `BrowserSession`、`LoginService`、`SearchPage`、`SearchService`；一次登录、一次检索页准备、逐条检索；结果行解析（编号/状态/原始文本）与规范化精确匹配在 `rules.py`；单条失败隔离；不触达下单、下载、上传、回写、通知与状态库。
+- `monthly`：读取标准清单（与 search 共用 `load_std_numbers`）与可选历史快照 JSON，调用同一只读检索，按 `rules.compare_monthly_record` 输出结构化差异报告：`new / unchanged / version_changed / status_changed / abolished / reinstated / superseded / not_found / multiple / incomplete / error`。默认不写任何文件，仅显式 `--output` 写出报告；不覆盖历史快照。
+
+## 异常与恢复汇总
+
+- `AppError` 基类：`BusinessError`、`LoginError`、`OutcomeUnknownError`。
+- 单条异常隔离：`DailyWorkflow.process` 捕获异常并更新状态，不影响后续需求。
+- 登录态失效：`LoginService.recover_if_expired()` 检测页面/frame 跳转登录页后重登，默认最多 2 次，恢复后重试当前需求；恢复失败按登录失败处理。
+- dry-run：不初始化数据库、不写状态、不产生现场文件，不执行下单/下载/上传/回写，不实际发送通知。
 
 ## 测试策略
 
-- `tests/conftest.py` 注入测试环境变量，避免依赖本地 `.env`。
-- 业务规则、映射、适配器、服务和工作流均使用 Mock / 假对象，不触达网络、真实飞书和真实站点。
-- SQLite 使用 `:memory:` 或 `tmp_path` 临时库，覆盖初始化与迁移。
-- `tests/fixtures/site/` 提供本地静态 frameset 页面，用真实 Playwright Chromium 验证页面对象的选择器与全行数据提取。
-- `tests/test_live_smoke.py` 默认跳过，需设置 `RUN_LIVE=1` 才访问真实站点，且不覆盖真实下单。
+- `tests/conftest.py` 注入测试环境变量；不依赖 `.env` 与生产密钥。
+- Mock/假对象覆盖适配器、服务、工作流、运行时、命令；`:memory:`/`tmp_path` SQLite；`tests/fixtures/site/` 本地静态 frameset 页面用真实 Playwright Chromium 验证页面选择器与全行提取。
+- 真实站点冒烟测试 `RUN_LIVE=1` 才执行，默认跳过。
 
-## 后续扩展点（未实现）
+## 后续扩展点
 
-- **P3**：任务注册、统一执行器、结构化日志、异常截图；可复用 `TaskContext` / `TaskResult`、`runs` / `events` 表与 `BrowserSession`。
-- **P4**：月度查新和单次检索；新增 `app/modules/<业务>/` 或复用 `standard` 模块下的页面与服务，通过 `app/main.py` 增加子命令入口。
+- 新业务模块：新增 `app/modules/<业务>/`（models/rules/pages/services/workflows），复用 `core` 与需要的 `adapters`；在 `runtime/registry.py` 登记任务，`main.py` 无需改动。
+- 新增站点适配：页面对象放对应模块 `pages/`，通用浏览器能力继续复用 `adapters/browser`。
+- 扩展文档见 [extension.md](extension.md)，运维见 [operations.md](operations.md)。

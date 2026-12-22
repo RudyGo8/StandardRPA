@@ -10,6 +10,8 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 
 from app.adapters.browser import BrowserSession
+from app.adapters.browser.healing import LocatorResolver
+from app.core.config import get_settings
 from app.core.errors import BusinessError
 from app.core.exit_codes import EXIT_FAILURE, EXIT_OK
 from app.core.logger import get_logger, log_context
@@ -96,9 +98,10 @@ def search_standards(
     std_nos: list[str], *, headless: bool | None = None
 ) -> list[StandardSearchResult]:
     """打开浏览器登录并逐个检索标准编号（只读）。"""
+    resolver = LocatorResolver.from_settings(get_settings())
     with BrowserSession(headless) as session:
         LoginService(session).ensure_logged_in()
-        search = SearchService(SearchPage(session.page))
+        search = SearchService(SearchPage(session.page, locator=resolver))
         search.prepare()
         return _search_with_service(std_nos, search)
 

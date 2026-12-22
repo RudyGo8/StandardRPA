@@ -13,7 +13,12 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from app.core.config import ROOT, Settings, get_settings
+from app.core.config import (
+    ROOT,
+    Settings,
+    default_playwright_browsers_dir,
+    get_settings,
+)
 from app.core.database import DEFAULT_MIGRATIONS
 from app.core.exit_codes import EXIT_CONFIG_ERROR, EXIT_FAILURE, EXIT_OK
 
@@ -37,15 +42,7 @@ class CheckResult:
 
 
 def default_browsers_dir() -> Path | None:
-    env = os.getenv("PLAYWRIGHT_BROWSERS_PATH")
-    if env:
-        return Path(env)
-    if sys.platform == "win32":
-        local = os.getenv("LOCALAPPDATA")
-        return Path(local) / "ms-playwright" if local else None
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "ms-playwright"
-    return Path.home() / ".cache" / "ms-playwright"
+    return default_playwright_browsers_dir()
 
 
 def chromium_installed(browsers_dir: Path | None) -> bool:

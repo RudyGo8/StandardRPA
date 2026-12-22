@@ -2,7 +2,7 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
-## [Unreleased]
+## [0.7.0] - 2026-12-22
 
 ### Added
 
@@ -14,6 +14,19 @@
   - 同一轮执行的多条成功结果合并为一张绿色成功卡片（清单内逐条附知识库链接）；单条成功保持单条卡片，失败/待人工处理仍逐条发送；待补发成功通知同样按批次合并。
   - 新增 [通知卡片示例与预览文档](docs/notification-cards.md) 与原型图，补充卡片、按钮、脱敏、补发与工作流联动测试。
   - 日常查新检索增加标准名称辅助字段：多条结果编号无法唯一匹配时，用需求表「标准名称」对结果名称做前缀匹配（支持中英文、忽略大小写/空白），唯一命中则继续，否则待人工处理。
+
+### Fixed
+
+- 修复打包版 Playwright 自动将浏览器目录指向包内 `.local-browsers` 导致 Chromium 启动失败的问题：冻结运行时显式使用 `install-browser` 安装的用户缓存目录，并新增 `browser-check` 启动自检命令。
+
+### Added（P7–P11）
+
+- **P7 动态参数**：`app/runtime/parameters.py` 统一 `ParameterDef` 模型（string/integer/boolean/date/time/select/file/directory），CLI/GUI/调度共用同一份日常与月度参数定义、校验、条件显示与脱敏快照；日常支持全部/今天/昨天/最近7天/自定义范围（北京时间、含首尾）、最大数量、无头、模拟、通知开关；月度支持最大数量、无头、模拟、通知并保持只读快照比对独立；SQLite v3 持久化 `task_params` / `app_settings`，优先级为本次运行 > 任务保存 > 系统设置 > 默认，支持恢复默认。
+- **P8 Windows 调度**：`app/scheduler` 原生 Task Scheduler（pywin32 COM 延迟导入）支持每天/工作日/每周多日/每月指定日或最后一天（缺失日期跳过或月末、闰年）、计划启停默认关闭、真实失败原因与状态回滚、SQLite 与 Windows 一致性检查/修复、计划实例原子去重、动态参数、错过补执行一次、锁冲突持久化排队与下次补执行；新增 `run-schedule`、`schedule` 命令；Windows 任务名 `StandardRPA-Schedule-Daily/Monthly`。
+- **P9 桌面 GUI**：PySide6 + QSS 单窗口桌面助手（840×600、高 DPI、统一设计令牌与 SVG 图标），复用 `TaskCard` 展示日常/月度卡片、定时开关/周期/日期/时间/下次执行、参数配置与系统设置弹窗、正式运行风险提示与首次确认、运行日志面板（语义颜色、暂停滚动、清空显示不删文件、2000 行上限、打开日志目录）；`QProcess` 独立任务进程、UTF-8 实时输出、真实退出码、协作式取消（取消标记 + 下载等待检查 + 超时进程树清理）、关闭确认、外部/定时任务识别与重开恢复状态；底部运行状态/启用计划数/版本。
+- **P10 AI 辅助元素定位**：`app/adapters/browser/healing.py` 公共定位器 L1 原始 → L2 备用 → L3 已验证历史 → L4 AI DOM 语义候选 → L5 视觉预留接口 → L6 人工核验；AI 只返回候选 ID，本地固定 JS 裁剪脱敏候选（不含选择器/完整 DOM/截图），提示词防注入，结构化 JSON 校验；确定性校验唯一性/可见/可用/业务语义/标准编号/操作后置条件，历史仅在后置校验通过后落库；低风险动作白名单与高风险操作拦截（抛 `LocatorReviewRequired` 进入 needs_review）；超时/异常/错误候选降级与连续失败熔断；接入 SearchPage 查询框与检索按钮、DetailPage 查询字段/输入框/按钮/索取记录表格。
+- **P11 EXE 打包部署**：PyInstaller onedir 配置与 `build_exe.ps1`、`init_install.ps1`、`uninstall.ps1`；同一 `StandardRPA.exe` 双击 GUI/带参数 CLI；程序目录与 `%LOCALAPPDATA%\StandardRPA` 数据目录分离，支持 `STANDARD_RPA_HOME`、中文/空格路径、非管理员、Chromium 通过 `install-browser` 安装到用户缓存；升级保留配置/数据；新增 `install-browser` 命令、打包文档与 GUI/调度/AI 文档。
+- 测试新增参数、设置覆盖、调度、GUI/进程、AI 定位、数据库 v2→v3 迁移与取消/通知限制等覆盖；所有测试仅使用 Mock、本地静态 HTML、临时 SQLite 与隔离配置，不注册真实计划任务、不发送真实通知。
 
 ## [0.6.0] - 2026-12-22
 

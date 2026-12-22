@@ -1752,3 +1752,78 @@ def test_失败时采集现场_dry_run不采集(tmp_path):
     )
     assert dry_workflow.process(make_demand()).status is ItemStatus.FAILED
     assert dry_artifacts.calls == []
+
+
+def test_工作流_关闭飞书通知不改变业务成功且不补发(tmp_path):
+    notifier = FakeNotifier()
+    notifier.enabled = False
+    workflow, parts = build_workflow(tmp_path, notifier=notifier)
+    result = workflow.run([make_demand()])
+    assert result.ok_count == 1
+    assert notifier.events == []  # 不发送任何卡片
+    item = parts["state"].get_item(parts["run_id"], "rec_1")
+    assert item.status == "success" and item.business_done is True
+    assert item.notified is True and item.notify_state == "disabled"
+    assert parts["state"].pending_notifications() == []
+
+
+def test_run_daily_按最大数量限制并关闭通知(monkeypatch, tmp_path):
+    items = [
+        {
+            "record_id": f"rec_{index}",
+            "created_time": int(datetime.datetime.now().timestamp() * 1000),
+            "fields": {"标准编号": [{"text": f"GB/T {index}-2020"}]},
+        }
+        for index in range(3)
+    ]
+    feishu = FakeFeishuForRun(items)
+    cfg = _patch_run(monkeypatch, tmp_path, feishu, session_cls=FakeSessionForRun)
+
+    class FakeLoginService:
+        def __init__(self, session):
+            pass
+
+        def ensure_logged_in(self):
+            pass
+
+    captured = {}
+
+    class FakeDailyWorkflow:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+
+        def run(self, demands):
+            captured["demands"] = list(demands)
+            return TaskResult()
+
+    monkeypatch.setattr(daily_module, "LoginService", FakeLoginService)
+    monkeypatch.setattr(daily_module, "DailyWorkflow", FakeDailyWorkflow)
+    code = run_daily(
+        limit=2,
+        notify=False,
+        params_snapshot='{"limit": 2, "notify": false}',
+        trigger_source="schedule",
+        schedule_id="daily",
+    )
+    assert code == 0
+    assert [d.record_id for d in captured["demands"]] == ["rec_0", "rec_1"]
+    assert feishu.message.cards == []
+    assert captured["kwargs"]["notifier"].enabled is False
+    with Database(cfg.database_path) as db:
+        row = db.conn.execute("SELECT * FROM runs ORDER BY id DESC").fetchone()
+    assert row["trigger_source"] == "schedule"
+    assert row["schedule_id"] == "daily"
+    assert '"limit": 2' in row["params_snapshot"]
+
+
+def test_非批量成功流程_关闭通知也标记已处理不补发(tmp_path):
+    notifier = FakeNotifier()
+    notifier.enabled = False
+    workflow, parts = build_workflow(tmp_path, notifier=notifier)
+    result = workflow.process(make_demand())
+    assert result.status is ItemStatus.SUCCESS
+    assert notifier.events == []
+    item = parts["state"].get_item(parts["run_id"], "rec_1")
+    assert item.status == "success"
+    assert item.notified is True and item.notify_state == "disabled"
+    assert parts["state"].pending_notifications() == []

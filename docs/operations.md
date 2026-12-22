@@ -144,3 +144,12 @@ dry-run：只登录、导出并解析 Excel、对 H 做只读检索判断，不�
 ## 6. 环境自检（doctor）
 
 离线检查：Python 版本、依赖模块、环境变量名是否存在（不输出值）、Chromium 安装路径、下载/日志/现场/数据库目录可写性、SQLite 完整性与版本、磁盘可用空间、daily 任务锁状态。`--json` 可脚本化；存在 `FAIL` 返回非 0。
+
+
+## 7. 桌面端与调度运维（v0.7.0）
+
+- GUI 中「系统设置 → 修复调度」或 `python -m app.main schedule --repair` 按 SQLite 配置修复 Windows 计划任务；仅检查用 `schedule`。
+- 调度实例与排队记录在 SQLite `scheduled_executions`；锁冲突时计划实例进入 `queued`，下次触发补执行，停用计划会显式取消排队实例。
+- GUI 运行日志面板清空显示不会删除 `logs\YYYYMMDD.log`；协作式停止写入 `.cache\<task>.cancel`，任务在安全边界/下载等待检查并以退出码 130 结束，超时后清理进程树。
+- AI 辅助定位默认关闭；历史定位保存在 SQLite `locator_history`，仅后置校验成功的记录入库；模型密钥只从环境变量读取。
+- 打包版数据目录位于 `%LOCALAPPDATA%\StandardRPA`（或 `STANDARD_RPA_HOME`）；备份/恢复命令操作该数据目录的 SQLite。详见 [gui.md](gui.md)、[scheduler.md](scheduler.md)、[ai-locator.md](ai-locator.md)、[packaging.md](packaging.md)。

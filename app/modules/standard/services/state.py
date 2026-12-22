@@ -94,7 +94,16 @@ class RunStateStore:
 
     # ---- runs ----
 
-    def begin_run(self, *, task_name: str = "daily", headless: bool = False) -> int:
+    def begin_run(
+        self,
+        *,
+        task_name: str = "daily",
+        headless: bool = False,
+        trigger_source: str = "manual",
+        schedule_id: str = "",
+        params_snapshot: str = "",
+        pid: int = 0,
+    ) -> int:
         """创建新运行；若存在同任务上次未完成的运行则复用其 run_id 继续。"""
         row = self._db.conn.execute(
             "SELECT id FROM runs WHERE status = 'running' AND dry_run = 0 "
@@ -102,11 +111,32 @@ class RunStateStore:
             (task_name,),
         ).fetchone()
         if row is not None:
+            with self._db.conn:
+                self._db.conn.execute(
+                    "UPDATE runs SET trigger_source = ?, schedule_id = ?, "
+                    "params_snapshot = ?, pid = ? WHERE id = ?",
+                    (
+                        trigger_source,
+                        schedule_id,
+                        params_snapshot,
+                        int(pid),
+                        int(row["id"]),
+                    ),
+                )
             return int(row["id"])
         cur = self._db.conn.execute(
-            "INSERT INTO runs (started_at, status, headless, task_name) "
-            "VALUES (?, 'running', ?, ?)",
-            (now_iso(), int(headless), task_name),
+            "INSERT INTO runs (started_at, status, headless, task_name, "
+            "trigger_source, schedule_id, params_snapshot, pid) "
+            "VALUES (?, 'running', ?, ?, ?, ?, ?, ?)",
+            (
+                now_iso(),
+                int(headless),
+                task_name,
+                trigger_source,
+                schedule_id,
+                params_snapshot,
+                int(pid),
+            ),
         )
         self._db.conn.commit()
         return int(cur.lastrowid)
@@ -140,6 +170,14 @@ class RunStateStore:
     def recent_runs(self, limit: int = 20) -> list[dict]:
         rows = self._db.conn.execute(
             "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def running_runs(self) -> list[dict]:
+        """所有标记为 running 且未 dry-run 的运行（供 GUI 识别定时任务/残留状态）。"""
+        rows = self._db.conn.execute(
+            "SELECT * FROM runs WHERE status = 'running' AND dry_run = 0 "
+            "ORDER BY id DESC"
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -403,6 +441,21 @@ class RunStateStore:
     def mark_notified(self, record_id: str, fingerprint: str | None = None) -> None:
         sql = (
             "UPDATE demand_items SET notified = 1, notify_state = 'sent', "
+            "updated_at = ? WHERE record_id = ? AND business_done = 1"
+        )
+        params: list = [now_iso(), record_id]
+        if fingerprint is not None:
+            sql += " AND fingerprint = ?"
+            params.append(fingerprint)
+        with self._db.conn:
+            self._db.conn.execute(sql, params)
+
+    def mark_notification_disabled(
+        self, record_id: str, fingerprint: str | None = None
+    ) -> None:
+        """本次关闭飞书通知：标记为已处理但非已发送，避免以后突然补发。"""
+        sql = (
+            "UPDATE demand_items SET notified = 1, notify_state = 'disabled', "
             "updated_at = ? WHERE record_id = ? AND business_done = 1"
         )
         params: list = [now_iso(), record_id]

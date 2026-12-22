@@ -14,7 +14,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
-from app.core.config import get_settings
+from app.core.config import configure_frozen_playwright_browsers_path, get_settings
 from app.core.errors import BusinessError
 from app.core.logger import get_logger
 
@@ -52,6 +52,7 @@ class BrowserSession:
         return self._page
 
     def __enter__(self) -> Self:
+        configure_frozen_playwright_browsers_path()
         self._pw = sync_playwright().start()
         try:
             cfg = get_settings()

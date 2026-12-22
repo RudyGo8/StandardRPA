@@ -29,7 +29,7 @@ function Invoke-UvStep {
     }
 }
 
-Invoke-UvStep @("sync")
+Invoke-UvStep @("sync", "--extra", "gui", "--extra", "scheduler", "--extra", "build")
 if (-not $SkipBrowserInstall) {
     Invoke-UvStep @("run", "--no-sync", "playwright", "install", "chromium")
 }

@@ -45,3 +45,11 @@ app/modules/<name>/
 - 纯规则 → `test_*` 直接断言；服务/工作流使用假对象（参考 `tests/test_daily_workflow.py`）；数据库使用 `:memory:` 或 `tmp_path`；页面对象使用 `tests/fixtures/site/` 本地静态页面。
 - 真实站点测试放 `tests/test_live_smoke.py`，必须由 `RUN_LIVE=1` 显式开启，且只读。
 - 修改后执行：`ruff format --check .`、`ruff check .`、`compileall`、`pytest -q`。
+
+
+## 扩展新任务/元素（v0.7.0）
+
+- 新增任务：在 `app/runtime/registry.py` 增加 `TaskSpec`（含 `label`、`description`、`icon`、`schedule_kind`、`parameters`），CLI 参数由 `add_parameter_arguments` 自动生成；如需要 GUI 卡片调度，在 `scheduler/models.py` 的 `DEFAULT_SCHEDULES` 与 `TASK_FOR_SCHEDULE` 登记默认计划和任务映射，并在 `app/main` 的 run-schedule 执行分支补充工作流调用；`app/scheduler/service.py` 的 `default_runner` 负责按 task_name 调用。
+- 新增页面元素定位：在页面对象中定义 `LocatorSpec`（key、中文语义、主/备用定位、动作、风险、关键词、允许标签、上下文、预期结果），通过 `LocatorResolver.locate()` 获取 `ResolvedLocator`，操作后调用 `confirm(ok)` 做后置校验；低风险动作需在白名单 `AUTO_HEAL_ACTIONS`，高风险动作禁止自动替换。
+- 新增系统设置：在 `app/runtime/settings_store.py` 的 `SETTING_DEFS` 加定义，并在 `core/config.py` 的 `_SETTING_OVERRIDES` 映射到 `Settings` 属性（保持密钥只从环境变量读取）；GUI 设置弹窗会按 section 自动生成字段（`internal` 不显示）。
+- 新增 GUI 样式：只使用 `app/gui/styles/theme.py` 颜色令牌与 `theme.qss`，图标放 `app/gui/assets/*.svg`，禁止页面硬编码颜色或使用 Emoji 作为功能图标。

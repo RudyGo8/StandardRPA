@@ -6,37 +6,72 @@
 from __future__ import annotations
 
 import argparse
-import datetime
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from app.runtime.parameters import (
+    DAILY_PARAMETERS,
+    MONTHLY_PARAMETERS,
+    ParameterDef,
+    add_parameter_arguments,
+    daily_start_end,
+    parameters_from_namespace,
+)
 
 
 @dataclass(frozen=True)
 class TaskSpec:
-    """一个 CLI 任务的声明。"""
+    """一个任务（CLI/GUI/调度共享）的声明。"""
 
     name: str
     help: str
     run: Callable[[argparse.Namespace], int]
     add_arguments: Callable[[argparse.ArgumentParser], None] | None = None
     use_lock: bool = True
+    label: str = ""
+    description: str = ""
+    icon: str = ""
+    schedule_kind: str = ""  # daily / monthly / ""
+    parameters: tuple[ParameterDef, ...] = field(default_factory=tuple)
 
 
-def _iso_date(value: str) -> datetime.date:
-    try:
-        return datetime.date.fromisoformat(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("日期格式应为 YYYY-MM-DD") from exc
+def _resolved_daily(args: argparse.Namespace) -> dict:
+    from app.runtime.settings_store import mask_for_snapshot, resolve_task_parameters
+
+    run_values = parameters_from_namespace(DAILY_PARAMETERS, args)
+    if (
+        "start_date" in run_values or "end_date" in run_values
+    ) and "date_mode" not in run_values:
+        run_values["date_mode"] = "custom"
+    params = resolve_task_parameters("daily", run_values=run_values)
+    params["_snapshot"] = mask_for_snapshot(
+        {key: value for key, value in params.items() if not key.startswith("_")}
+    )
+    return params
+
+
+def _resolved_monthly(args: argparse.Namespace) -> dict:
+    from app.runtime.settings_store import mask_for_snapshot, resolve_task_parameters
+
+    run_values = parameters_from_namespace(MONTHLY_PARAMETERS, args)
+    params = resolve_task_parameters("monthly", run_values=run_values)
+    params["_snapshot"] = mask_for_snapshot(params)
+    return params
 
 
 def _run_daily(args: argparse.Namespace) -> int:
     from app.modules.standard.workflows.daily import run_daily
 
+    params = _resolved_daily(args)
+    start_date, end_date = daily_start_end(params)
     return run_daily(
-        dry_run=args.dry_run,
-        headless=not args.headful,
-        start_date=getattr(args, "start_date", None),
-        end_date=getattr(args, "end_date", None),
+        dry_run=bool(params["dry_run"]),
+        headless=bool(params["headless"]),
+        start_date=start_date,
+        end_date=end_date,
+        limit=params.get("limit"),
+        notify=bool(params["notify"]),
+        params_snapshot=params["_snapshot"],
     )
 
 
@@ -58,10 +93,13 @@ def _run_monthly(args: argparse.Namespace) -> int:
         return run_monthly_command(args)
     from app.modules.standard.workflows.monthly_live import run_monthly
 
+    params = _resolved_monthly(args)
     return run_monthly(
-        dry_run=args.dry_run,
-        headless=not args.headful,
-        limit=getattr(args, "limit", None),
+        dry_run=bool(params["dry_run"]),
+        headless=bool(params["headless"]),
+        limit=params.get("limit"),
+        notify=bool(params["notify"]),
+        params_snapshot=params["_snapshot"],
     )
 
 
@@ -100,20 +138,7 @@ def _add_browser_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_daily(parser: argparse.ArgumentParser) -> None:
-    _add_browser_flags(parser)
-    parser.add_argument(
-        "--dry-run", action="store_true", help="只检索不下单，不写飞书、不发通知"
-    )
-    parser.add_argument(
-        "--start-date",
-        type=_iso_date,
-        help="可选：仅处理该日期起提交的需求（YYYY-MM-DD，含当天）",
-    )
-    parser.add_argument(
-        "--end-date",
-        type=_iso_date,
-        help="可选：仅处理截至该日期提交的需求（YYYY-MM-DD，含当天）",
-    )
+    add_parameter_arguments(parser, DAILY_PARAMETERS)
 
 
 def _add_search(parser: argparse.ArgumentParser) -> None:
@@ -126,17 +151,7 @@ def _add_search(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_monthly(parser: argparse.ArgumentParser) -> None:
-    _add_browser_flags(parser)
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="只读：导出清单并检索代替标准，不下单/回写/删除/通知",
-    )
-    parser.add_argument(
-        "--limit",
-        type=int,
-        help="仅处理前 N 条作废记录（用于试跑，正式/dry-run 均生效）",
-    )
+    add_parameter_arguments(parser, MONTHLY_PARAMETERS)
     parser.add_argument(
         "--file",
         dest="input_file",
@@ -153,10 +168,57 @@ def _add_monthly(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _run_install_browser(args: argparse.Namespace) -> int:
+    from app.commands.browser_install import run_install_browser
+
+    return run_install_browser(args)
+
+
+def _run_browser_check(args: argparse.Namespace) -> int:
+    from app.commands.browser_check import run_browser_check
+
+    return run_browser_check(args)
+
+
+def _run_schedule(args: argparse.Namespace) -> int:
+    from app.core.config import get_settings
+    from app.core.database import Database
+    from app.scheduler.service import execute_schedule
+
+    cfg = get_settings()
+    with Database(cfg.database_path) as db:
+        return execute_schedule(args.schedule_id, db=db, settings=cfg)
+
+
+def _run_schedule_command(args: argparse.Namespace) -> int:
+    from app.commands.schedule import run_schedule_command
+
+    return run_schedule_command(args)
+
+
 def _add_status(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run-id", type=int, help="查看单次运行详情")
     parser.add_argument("--failed", action="store_true", help="列出失败/待人工核验记录")
     parser.add_argument("--limit", type=int, default=20, help="返回条数上限")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出")
+
+
+def _add_run_schedule(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--id",
+        dest="schedule_id",
+        required=True,
+        choices=["daily", "monthly"],
+        help="计划 ID（daily 或 monthly）",
+    )
+
+
+def _add_schedule_command(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="按 SQLite 配置重新同步 Windows 计划任务（修复缺失/不一致）",
+    )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出")
 
 
@@ -189,6 +251,11 @@ def get_tasks() -> dict[str, TaskSpec]:
             _run_daily,
             _add_daily,
             use_lock=True,
+            label="日常查新",
+            description="飞书多维表格需求检索",
+            icon="daily",
+            schedule_kind="daily",
+            parameters=DAILY_PARAMETERS,
         ),
         "monthly": TaskSpec(
             "monthly",
@@ -196,6 +263,11 @@ def get_tasks() -> dict[str, TaskSpec]:
             _run_monthly,
             _add_monthly,
             use_lock=True,
+            label="月度查新",
+            description="托管标准及替代标准检索",
+            icon="monthly",
+            schedule_kind="monthly",
+            parameters=MONTHLY_PARAMETERS,
         ),
         "search": TaskSpec(
             "search",
@@ -203,6 +275,32 @@ def get_tasks() -> dict[str, TaskSpec]:
             _run_search,
             _add_search,
             use_lock=True,
+        ),
+        "run-schedule": TaskSpec(
+            "run-schedule",
+            "Windows 计划任务触发入口：按计划 ID 动态解析参数并执行",
+            _run_schedule,
+            _add_run_schedule,
+            use_lock=False,
+        ),
+        "schedule": TaskSpec(
+            "schedule",
+            "检查/修复 SQLite 与 Windows 计划任务一致性（默认仅检查）",
+            _run_schedule_command,
+            _add_schedule_command,
+            use_lock=False,
+        ),
+        "install-browser": TaskSpec(
+            "install-browser",
+            "安装/更新 Playwright Chromium 运行资源（用于 EXE 初始化部署）",
+            _run_install_browser,
+            use_lock=False,
+        ),
+        "browser-check": TaskSpec(
+            "browser-check",
+            "启动无头 Chromium 自检（验证浏览器运行资源，供打包部署排障）",
+            _run_browser_check,
+            use_lock=False,
         ),
         "doctor": TaskSpec(
             "doctor",

@@ -80,3 +80,21 @@ def test_browser_session_默认开启证书校验并释放资源(monkeypatch, tm
     assert browser_instance.closed is True
     assert pw.stopped is True
     assert browser_instance.context.state_path == str(cfg.state_file)
+
+
+def test_打包冻结运行时使用用户浏览器缓存目录(monkeypatch, tmp_path):
+    from app.core import config as config_module
+
+    monkeypatch.setattr(config_module.sys, "frozen", True, raising=False)
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    config_module.configure_frozen_playwright_browsers_path()
+    assert config_module.os.environ["PLAYWRIGHT_BROWSERS_PATH"] == str(
+        tmp_path / "ms-playwright"
+    )
+    # 已显式配置时尊重用户路径
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "custom"))
+    config_module.configure_frozen_playwright_browsers_path()
+    assert config_module.os.environ["PLAYWRIGHT_BROWSERS_PATH"] == str(
+        tmp_path / "custom"
+    )

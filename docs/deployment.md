@@ -342,3 +342,11 @@ uv run playwright install chromium
 - 升级：拉取代码后执行 `uv sync` 与 `uv run playwright install chromium`；首次运行新版本时 SQLite 会自动迁移，迁移前生成 `.cache\state.db.bak.v<旧版本>`。
 - 回滚/恢复：`python -m app.main restore --from <备份文件> --confirm`；会先校验备份完整性并把当前库另存为 `<db>.before-restore`。数据库只保存本地状态，恢复后请先运行 `doctor`、`status`，再以 `daily --dry-run` 观察，正式运行会按幂等与远端核验规则执行，不会盲目重复下单/上传。
 - 清理：先 `cleanup --dry-run` 预览，再执行 `cleanup`；远端临时文件夹清理默认关闭，需在 `settings.yaml` 显式开启 `cleanup.remote_temp_folders`。
+
+
+## 桌面助手、定时调度与 EXE 部署
+
+- 桌面 GUI 使用 PySide6，开发环境先执行 `uv sync --extra gui --extra scheduler --extra build`，再运行 `uv run --no-sync python -m app.gui_main`；详见 [gui.md](gui.md)。
+- 新版定时调度使用 Windows Task Scheduler 原生任务（`StandardRPA-Schedule-Daily/Monthly`），在 GUI 中开启并保存；计划默认关闭，运行条件与实机验证清单见 [scheduler.md](scheduler.md)。
+- EXE 构建与分发：`scripts/build_exe.ps1` → `scripts/init_install.ps1`，同一 `StandardRPA.exe` 双击启动 GUI、带参数执行 CLI；程序目录与 `%LOCALAPPDATA%\StandardRPA` 数据目录分离，升级不覆盖配置/数据，详见 [packaging.md](packaging.md)。
+- Windows 专属能力（pywin32 COM、开机启动、任务计划）按平台通过可选依赖提供；`schedule`/`run-schedule` 在非 Windows 环境返回明确错误。

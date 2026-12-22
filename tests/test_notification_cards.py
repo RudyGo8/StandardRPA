@@ -12,7 +12,12 @@ from app.adapters.feishu.card import (
     format_beijing_time,
 )
 from app.core.database import Database
-from app.core.errors import BusinessError, NoDownloadableFileError, OutcomeUnknownError
+from app.core.errors import (
+    BusinessError,
+    NoDownloadableFileError,
+    OutcomeUnknownError,
+    RecordNotFoundError,
+)
 from app.modules.standard.models import SendOutcome
 from app.modules.standard.services.notify import (
     DailyCompletedItem,
@@ -773,3 +778,18 @@ def test_聚合告警dry_run不发送():
     service.not_found("GB/T 1-2020")
     service.flush_alert_batch()
     assert msg.cards == [] and msg.texts == []
+
+
+def test_日常索取记录超时失败_与检索无结果区分文案():
+    service, msg = make_service()
+    service.failed(
+        "ISO 20567-1-2017",
+        RecordNotFoundError("索取记录中等待标准出现超时（60 秒）"),
+        timestamp=FIXED_TIME,
+    )
+    assert len(msg.cards) == 1
+    card = msg.cards[0]
+    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    content = markdown_content(card)
+    assert "**失败原因**：未找到对应索取记录" in content
+    assert "未检索到标准" not in content

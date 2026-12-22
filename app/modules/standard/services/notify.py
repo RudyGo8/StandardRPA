@@ -43,6 +43,7 @@ REASON_NO_FILE = "标准无可下载文件"
 REASON_EMPTY_REPLACEMENT = "代替标准号为空"
 REASON_LOGIN = "登录失败"
 REASON_DAILY_NOT_FOUND = "未检索到标准"
+REASON_RECORD_NOT_FOUND = "未找到对应索取记录"
 REASON_PROCESS = "处理失败"
 REASON_PROCESS_UNEXPECTED = "处理异常"
 RESULT_ARCHIVED = "已上传知识库"
@@ -160,7 +161,7 @@ def describe_failure(
     if isinstance(exc, NoDownloadableFileError):
         return REASON_NO_FILE
     if isinstance(exc, RecordNotFoundError):
-        return REASON_NOT_FOUND if monthly else REASON_DAILY_NOT_FOUND
+        return REASON_NOT_FOUND if monthly else REASON_RECORD_NOT_FOUND
 
     message = str(exc or "")
     if "托管标准管理中未找到源标准" in message:
@@ -231,15 +232,22 @@ class NotificationService:
         message: MessageClient,
         *,
         dry_run: bool = False,
+        enabled: bool = True,
         demand_table_url: str = "",
         library_table_url: str = "",
     ) -> None:
         self._message = message
         self._dry_run = dry_run
+        self._enabled = enabled
         self._demand_table_url = demand_table_url
         self._library_table_url = library_table_url
         self._batching_alerts = False
         self._alert_batch: dict[tuple[str, str], list[_QueuedAlert]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        """本次运行是否允许发送飞书通知（与 dry-run 独立）。"""
+        return self._enabled
 
     def begin_alert_batch(self) -> None:
         """开启告警聚合：同业务同结果（待人工处理/处理失败）的卡片在 flush 时合并。"""
@@ -310,6 +318,9 @@ class NotificationService:
         summary = f"{spec.business}｜{spec.result}"
         if self._dry_run:
             log.info("[dry-run] 不发送飞书卡片: %s", summary)
+            return SendOutcome.SKIPPED
+        if not self._enabled:
+            log.info("飞书结果通知已关闭，不发送卡片: %s", summary)
             return SendOutcome.SKIPPED
         try:
             card = build_card(spec)

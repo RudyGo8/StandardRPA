@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
@@ -25,14 +26,21 @@ class DownloadService:
         downloads_dir: Path,
         record_wait_timeout_s: int,
         download_timeout_s: int,
+        cancel_check: Callable[[], None] | None = None,
     ) -> None:
         self._detail = detail
         self._downloads_dir = downloads_dir
         self._record_wait_timeout_s = record_wait_timeout_s
         self._download_timeout_s = download_timeout_s
+        self._cancel_check = cancel_check
+
+    def _check_cancel(self) -> None:
+        if self._cancel_check is not None:
+            self._cancel_check()
 
     def fetch(self, std_no: str) -> DownloadResult:
         """按标准编号查询索取记录并下载 PDF，返回信息网编号/名称与保存路径。"""
+        self._check_cancel()
         self._detail.submit_query(std_no)
         info = self._wait_record(std_no)
         page_count_for = getattr(self._detail, "page_count_for", None)
@@ -41,7 +49,9 @@ class DownloadService:
             raise NoDownloadableFileError(
                 f"标准「{info.std_no}」标准页数为 0，暂无文件"
             )
+        self._check_cancel()
         self._detail.wait_download_ready(self._download_timeout_s)
+        self._check_cancel()
         filename = build_pdf_filename(info)
         path = self._detail.download(self._downloads_dir, filename)
         log.info("%s 下载完成 %s", std_no, path)
@@ -78,6 +88,7 @@ class DownloadService:
         """下单成功后记录不是立刻可查，轮询等待匹配的记录行出现。"""
         deadline = time.monotonic() + self._record_wait_timeout_s
         while time.monotonic() < deadline:
+            self._check_cancel()
             info = self._match_records(std_no)
             if info is not None:
                 log.info(

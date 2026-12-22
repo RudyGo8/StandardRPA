@@ -5,8 +5,10 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+from app.core.cancel import clear_cancel
 from app.core.errors import AppError, LoginError
 from app.core.exit_codes import (
+    EXIT_ARGUMENT_ERROR,
     EXIT_CONFIG_ERROR,
     EXIT_FAILURE,
     EXIT_INTERRUPTED,
@@ -15,6 +17,7 @@ from app.core.exit_codes import (
 )
 from app.core.lock import LockError, run_lock
 from app.core.logger import get_logger, log_context, log_event
+from app.runtime.parameters import ParameterError
 
 log = get_logger(__name__)
 
@@ -32,6 +35,8 @@ def execute_task(
         try:
             if use_lock:
                 with run_lock(task_name):
+                    # 拿到锁后再清理取消标记，避免第二个实例误清正在运行任务的停止请求
+                    clear_cancel(task_name)
                     code = func()
             else:
                 code = func()
@@ -41,6 +46,9 @@ def execute_task(
         except LockError as exc:
             log.error("%s", exc)
             code = EXIT_LOCK_CONFLICT
+        except ParameterError as exc:
+            log.error("参数错误: %s", exc)
+            code = EXIT_ARGUMENT_ERROR
         except LoginError:
             log.exception("登录失败: %s", task_name)
             code = EXIT_LOGIN_ERROR

@@ -30,8 +30,15 @@ def _tables(db: Database) -> set[str]:
 def test_database_初始化建表并记录版本(tmp_path):
     path = tmp_path / "nested" / "state.db"
     with Database(path) as db:
-        assert db.version == 2
+        assert db.version == 3
         assert _EXPECTED_TABLES <= _tables(db)
+        assert {
+            "app_settings",
+            "task_params",
+            "schedules",
+            "scheduled_executions",
+            "locator_history",
+        } <= _tables(db)
     assert path.exists()
 
 
@@ -43,7 +50,7 @@ def test_database_重复打开不重复迁移(tmp_path):
         )
         db.conn.commit()
     with Database(path) as db:
-        assert db.version == 2
+        assert db.version == 3
         count = db.conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
         assert count == 1
 
@@ -82,7 +89,7 @@ def test_database_从v1升级到v2前自动备份(tmp_path):
         )
         db.conn.commit()
     with Database(path) as db:
-        assert db.version == 2
+        assert db.version == 3
         columns = {
             row["name"]
             for row in db.conn.execute("PRAGMA table_info(demand_items)").fetchall()
@@ -96,7 +103,14 @@ def test_database_从v1升级到v2前自动备份(tmp_path):
         run_columns = {
             row["name"] for row in db.conn.execute("PRAGMA table_info(runs)").fetchall()
         }
-        assert {"task_name", "review_count"} <= run_columns
+        assert {
+            "task_name",
+            "review_count",
+            "trigger_source",
+            "schedule_id",
+            "params_snapshot",
+            "pid",
+        } <= run_columns
         count = db.conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
         assert count == 1
         indexes = {
@@ -142,3 +156,24 @@ def test_restore_database_校验备份完整性与存在性(tmp_path):
         restore_database(tmp_path / "missing.db", tmp_path / "target.db")
     with pytest.raises(FileNotFoundError):
         backup_database(tmp_path / "missing.db", tmp_path / "out.db")
+
+
+def test_database_从v2升级到v3保留数据并新增调度表(tmp_path):
+    path = tmp_path / "state.db"
+    v2_migrations = (DEFAULT_MIGRATIONS[0], DEFAULT_MIGRATIONS[1])
+    with Database(path, migrations=v2_migrations) as db:
+        db.conn.execute(
+            "INSERT INTO runs (started_at, status, task_name) VALUES "
+            "('2026-12-21T00:00:00', 'completed', 'daily')"
+        )
+        db.conn.commit()
+    with Database(path) as db:
+        assert db.version == 3
+        assert db.integrity_check()
+        columns = {
+            row["name"] for row in db.conn.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        assert {"trigger_source", "schedule_id", "params_snapshot", "pid"} <= columns
+        assert db.conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+        assert "schedules" in _tables(db)
+        assert (tmp_path / "state.db.bak.v2").is_file()

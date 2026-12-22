@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -10,12 +11,19 @@ from playwright.sync_api import Error as PlaywrightError
 
 from app.adapters.browser import BrowserSession
 from app.adapters.browser.artifacts import ArtifactService
+from app.adapters.browser.healing import LocatorHistory, LocatorResolver
 from app.adapters.feishu import FeishuClient
+from app.core.cancel import TaskCancelled, check_cancelled
 from app.core.config import Settings, get_settings
 from app.core.context import ItemResult, ItemStatus, TaskContext, TaskResult
 from app.core.database import Database
 from app.core.errors import BusinessError, LoginError, OutcomeUnknownError
-from app.core.exit_codes import EXIT_FAILURE, EXIT_LOGIN_ERROR, EXIT_OK
+from app.core.exit_codes import (
+    EXIT_FAILURE,
+    EXIT_INTERRUPTED,
+    EXIT_LOGIN_ERROR,
+    EXIT_OK,
+)
 from app.core.logger import get_logger, log_context, log_event
 from app.modules.standard.models import (
     ArchiveResult,
@@ -126,6 +134,7 @@ class DailyWorkflow:
         self._notifier.begin_alert_batch()
         try:
             for demand in demands:
+                check_cancelled(self._context.task_name)
                 result.add(self.process(demand))
         finally:
             try:
@@ -715,6 +724,10 @@ class DailyWorkflow:
         assert state is not None
         if state.is_notified(record_id, fingerprint):
             return True, "sent"
+        if not getattr(self._notifier, "enabled", True):
+            state.mark_notification_disabled(record_id, fingerprint)
+            state.record_event(run_id, record_id, "notification_disabled")
+            return True, "disabled"
         timestamp = state.business_time(record_id) or fallback_timestamp
         outcome = self._notifier.completed(
             info_std_no,
@@ -742,6 +755,11 @@ class DailyWorkflow:
         state = self._state
         run_id = self._run_id
         assert state is not None and run_id is not None
+        if not getattr(self._notifier, "enabled", True):
+            for entry in pending:
+                state.mark_notification_disabled(entry.record_id, entry.fingerprint)
+                state.record_event(run_id, entry.record_id, "notification_disabled")
+            return
         if len(pending) == 1:
             only = pending[0]
             timestamp = state.business_time(only.record_id) or only.fallback_timestamp
@@ -896,6 +914,8 @@ def retry_pending_notifications(
     state: RunStateStore, run_id: int, notifier: NotificationService
 ) -> int:
     """补发历史未送达完成通知；多条待补发合并为一张成功卡片。"""
+    if not getattr(notifier, "enabled", True):
+        return 0
     items = state.pending_notifications()
     if not items:
         return 0
@@ -963,21 +983,33 @@ def run_daily(
     headless: bool | None = None,
     start_date: datetime.date | None = None,
     end_date: datetime.date | None = None,
+    *,
+    limit: int | None = None,
+    notify: bool = True,
+    trigger_source: str = "manual",
+    schedule_id: str = "",
+    params_snapshot: str = "",
 ) -> int:
     """日常查新入口：持久化、断点续跑、需求处理、清理与退出码。"""
+    if limit is not None and limit <= 0:
+        raise BusinessError("最大处理数量必须大于 0")
     context = TaskContext(dry_run=dry_run, headless=headless, task_name="daily")
     cfg = get_settings()
     log.info(
-        "日常查新开始 dry_run=%s start_date=%s end_date=%s",
+        "日常查新开始 dry_run=%s headless=%s start_date=%s end_date=%s limit=%s notify=%s",
         dry_run,
+        context.headless,
         start_date,
         end_date,
+        limit,
+        notify,
     )
     db: Database | None = None
     with FeishuClient() as feishu:
         notifier = NotificationService(
             feishu.message,
             dry_run=dry_run,
+            enabled=notify,
             demand_table_url=getattr(cfg, "table_demand_url", ""),
             library_table_url=getattr(cfg, "table_library_url", ""),
         )
@@ -988,7 +1020,12 @@ def run_daily(
                 db = Database(cfg.database_path)
                 state = RunStateStore(db)
                 run_id = state.begin_run(
-                    task_name="daily", headless=bool(context.headless)
+                    task_name="daily",
+                    headless=bool(context.headless),
+                    trigger_source=trigger_source,
+                    schedule_id=schedule_id,
+                    params_snapshot=params_snapshot,
+                    pid=os.getpid(),
                 )
                 state.record_event(run_id, None, "run_started")
                 retried = retry_pending_notifications(state, run_id, notifier)
@@ -1006,10 +1043,19 @@ def run_daily(
                     state.record_event(run_id, None, "run_finished")
                     _run_cleanup(cfg, state, feishu.wiki)
                 return EXIT_OK
-            log.info("待处理需求 %d 条", len(pending))
+            log.info("获取飞书待处理需求，共 %d 条", len(pending))
+            if limit is not None and len(pending) > limit:
+                log.info("按最大处理数量限制本次只处理前 %d 条", limit)
+                pending = pending[:limit]
             with BrowserSession(context.headless) as session:
                 login_service = LoginService(session)
                 login_service.ensure_logged_in()
+                locator_resolver = LocatorResolver.from_settings(
+                    cfg,
+                    history=LocatorHistory(db)
+                    if (db is not None and not dry_run)
+                    else None,
+                )
                 artifacts = None
                 if not dry_run:
                     artifacts = ArtifactService(
@@ -1023,13 +1069,20 @@ def run_daily(
                 workflow = DailyWorkflow(
                     context=context,
                     notifier=notifier,
-                    search=SearchService(SearchPage(session.page)),
+                    search=SearchService(
+                        SearchPage(session.page, locator=locator_resolver)
+                    ),
                     ordering=OrderService(CartPage(session.page)),
                     downloads=DownloadService(
-                        DetailPage(session.page),
+                        DetailPage(
+                            session.page,
+                            cancel_check=lambda: check_cancelled("daily"),
+                            locator=locator_resolver,
+                        ),
                         downloads_dir=cfg.downloads_dir,
                         record_wait_timeout_s=cfg.record_wait_timeout_s,
                         download_timeout_s=cfg.download_timeout_s,
+                        cancel_check=lambda: check_cancelled("daily"),
                     ),
                     archive=ArchiveService(feishu.wiki, cfg.wiki_base_url),
                     writeback=WritebackService(
@@ -1056,6 +1109,12 @@ def run_daily(
                 )
                 state.record_event(run_id, None, "run_finished")
                 cleanup = _run_cleanup(cfg, state, feishu.wiki)
+        except TaskCancelled:
+            log.warning("任务收到停止请求，已协作式取消")
+            if state is not None and run_id is not None:
+                state.finish_run(run_id, "cancelled")
+                state.record_event(run_id, None, "run_cancelled")
+            return EXIT_INTERRUPTED
         except LoginError:
             log.exception("登录失败，任务中止")
             notifier.login_failed()

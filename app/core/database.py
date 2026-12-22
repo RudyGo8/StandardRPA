@@ -95,6 +95,67 @@ DEFAULT_MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE INDEX IF NOT EXISTS idx_events_record ON events(record_id)",
         "CREATE INDEX IF NOT EXISTS idx_file_archives_status ON file_archives(status)",
     ),
+    (
+        # v3：动态参数、系统设置、Windows 调度配置/执行实例、运行来源、定位历史
+        """
+        CREATE TABLE app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE task_params (
+            task_name TEXT PRIMARY KEY,
+            params_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE schedules (
+            id TEXT PRIMARY KEY,
+            task_name TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            program_path TEXT NOT NULL DEFAULT '',
+            program_args TEXT NOT NULL DEFAULT '',
+            last_slot TEXT NOT NULL DEFAULT '',
+            last_registered_at TEXT NOT NULL DEFAULT '',
+            registration_hash TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE scheduled_executions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            schedule_id TEXT NOT NULL,
+            slot_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            params_snapshot TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            started_at TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT '',
+            exit_code INTEGER,
+            error TEXT NOT NULL DEFAULT '',
+            UNIQUE (schedule_id, slot_key)
+        )
+        """,
+        "ALTER TABLE runs ADD COLUMN trigger_source TEXT NOT NULL DEFAULT 'manual'",
+        "ALTER TABLE runs ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE runs ADD COLUMN params_snapshot TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE runs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0",
+        """
+        CREATE TABLE locator_history (
+            element_key TEXT NOT NULL,
+            page_context TEXT NOT NULL,
+            selector TEXT NOT NULL,
+            success_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            last_verified_at TEXT NOT NULL,
+            PRIMARY KEY (element_key, page_context, selector)
+        )
+        """,
+    ),
 )
 
 
@@ -112,6 +173,7 @@ class Database:
         self._conn = sqlite3.connect(str(path))
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA busy_timeout = 10000")
         self._migrate(migrations)
 
     @property

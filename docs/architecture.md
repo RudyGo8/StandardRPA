@@ -8,7 +8,8 @@ StandardRPA 是轻量级模块化单体：单机运行、按需启动、执行�
 app/main.py                              CLI 入口（解析参数后按需加载运行时）
    │
    └─► app/runtime                        通用任务运行时
-          ├─ registry.py                  显式任务注册表（8 个任务）
+          ├─ registry.py                  显式任务注册表（11 个任务 + GUI 元数据）
+          ├─ parameters.py / settings_store.py  统一参数与 SQLite 配置
           └─ executor.py                  统一加锁、计时、日志上下文、异常→退出码、摘要
                  │
                  └─► app/modules/standard/workflows   业务流程编排
@@ -196,3 +197,12 @@ PowerShell 与计划任务仍按 0 / 非 0 判定成功失败。
 - 新业务模块：新增 `app/modules/<业务>/`（models/rules/pages/services/workflows），复用 `core` 与需要的 `adapters`；在 `runtime/registry.py` 登记任务，`main.py` 无需改动。
 - 新增站点适配：页面对象放对应模块 `pages/`，通用浏览器能力继续复用 `adapters/browser`。
 - 扩展文档见 [extension.md](extension.md)，运维见 [operations.md](operations.md)。
+
+
+## P7–P11 扩展（v0.7.0）
+
+- **统一参数**：`runtime/parameters.py` 的 `ParameterDef` 同时驱动 CLI 参数生成、GUI 动态表单与调度参数解析；`runtime/settings_store.py` 使用 SQLite `app_settings` / `task_params` 持久化（优先级：本次运行 > 任务保存 > 系统设置 > 代码默认），每次运行写入脱敏 `runs.params_snapshot`。`core/config.py` 支持打包后资源目录（`_MEIPASS`）与独立数据目录（`%LOCALAPPDATA%\StandardRPA` 或 `STANDARD_RPA_HOME`），并加载 SQLite 系统设置覆盖。
+- **调度**：`scheduler/models.py` 纯函数计算下次/最近计划时间（每天/工作日/每周/每月/月末/闰年）；`scheduler/service.py` 管理 SQLite 计划、实例唯一键、锁冲突持久化排队、错过补执行与一致性检查/修复；`scheduler/windows.py` 延迟导入 pywin32 COM 管理 `StandardRPA-Schedule-Daily/Monthly`。`run-schedule` 触发后复用现有 `execute_task` 与业务工作流。
+- **GUI**：`app/gui/` 仅由 `main.py` 之外的 `gui_main.py` / `entry.py` 无参数路径导入，核心与 CLI 不依赖 PySide6。`MainWindow` 通过 `QProcess` 启动 `app.main` 子进程，使用真实退出码、UTF-8 日志流与协作式取消；通过 SQLite `runs` + filelock 任务锁每 2 秒低频识别外部/Windows 调度任务并增量读取日志文件。
+- **AI 辅助定位**：`adapters/browser/healing.py` 提供 L1 主定位、L2 备用、L3 SQLite 已验证历史、L4 AI 候选、L5 视觉预留、L6 人工核验；固定本地 JS 提取裁剪脱敏候选，AI 仅返回候选 ID，确定性校验通过且后置校验成功后才写历史；高风险操作抛 `LocatorReviewRequired` 进入现有 `needs_review`。
+- **打包**：`packaging/StandardRPA.spec` onedir 打包 PySide6、Playwright driver、主题与配置模板；Chromium 通过 `install-browser` 安装到用户缓存；程序/数据目录分离，升级保留数据。

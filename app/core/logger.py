@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 from contextlib import contextmanager
@@ -128,6 +129,29 @@ def cleanup_old_logs(
     return removed
 
 
+class GuiConsoleFormatter(logging.Formatter):
+    """GUI 子进程输出：HH:MM:SS [级别] 消息，不含 logger 名/上下文/堆栈。"""
+
+    LEVEL_LABELS = {
+        logging.DEBUG: "信息",
+        logging.INFO: "信息",
+        logging.WARNING: "警告",
+        logging.ERROR: "错误",
+        logging.CRITICAL: "错误",
+    }
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        label = self.LEVEL_LABELS.get(record.levelno, "信息")
+        if (
+            record.levelno == logging.INFO
+            and ("成功" in message or "完成" in message)
+            and not any(word in message for word in ("失败", "异常", "取消", "未"))
+        ):
+            label = "成功"
+        return f"{self.formatTime(record, '%H:%M:%S')} [{label}] {message}"
+
+
 def _setup() -> None:
     global _configured
     if _configured:
@@ -147,7 +171,10 @@ def _setup() -> None:
     ctx_filter = _ContextFilter()
 
     console = logging.StreamHandler(sys.stdout)
-    console.setFormatter(formatter)
+    if os.getenv("STANDARD_RPA_GUI_CONSOLE") == "1":
+        console.setFormatter(GuiConsoleFormatter())
+    else:
+        console.setFormatter(formatter)
     console.addFilter(ctx_filter)
 
     root = logging.getLogger("standard_rpa")

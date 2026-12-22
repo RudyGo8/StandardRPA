@@ -60,3 +60,24 @@ cleanup:
   retention_days: 7
   # 远端临时文件夹清理默认关闭；开启后仅删除记录在案且确认为空的文件夹
   remote_temp_folders: false
+
+# 飞书结果通知默认开关（GUI 设置可覆盖；单次运行参数优先级更高）
+notify:
+  enabled: true
+
+gui:
+  # 开机启动 GUI 默认关闭，由用户在系统设置中主动开启
+  autostart: false
+
+scheduler:
+  # 错过计划后的策略：catch_up_once（补执行一次）或 skip（跳过）
+  missed_policy: "catch_up_once"
+
+# AI 辅助元素定位：默认关闭；未配置模型/密钥时原有定位流程不受影响
+ai:
+  enabled: false
+  base_url: "https://api.openai.com/v1"
+  model: ""
+  timeout_s: 8
+  min_confidence: 0.85
+  max_candidates: 40

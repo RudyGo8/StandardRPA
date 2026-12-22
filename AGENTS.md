@@ -8,7 +8,8 @@
 
 ## 硬约束
 
-- **不引入 Web 框架、外部数据库服务、常驻进程、消息队列、监听端口。** 入口是 `python -m app.main <task>`，由 Windows 任务计划或手动触发；本地状态只使用标准库 SQLite（`sqlite3`，默认 `.cache/state.db`）。
+- **不引入 Web 框架、外部数据库服务、常驻进程、消息队列、监听端口。** 入口是 `python -m app.main <task>`（桌面端 `python -m app.gui_main` / 打包后 `StandardRPA.exe`），由 Windows 任务计划或手动触发；本地状态只使用标准库 SQLite（`sqlite3`，默认 `.cache/state.db`，或打包后的 `%LOCALAPPDATA%\StandardRPA\.cache\state.db`）。
+- **CLI/核心业务不得强制依赖 GUI**：PySide6、pywin32、PyInstaller 是可选依赖（`gui` / `scheduler` 仅 Windows marker / `build`）；核心模块不得在顶层导入 PySide6。
 - **不硬编码账号、密码、App Secret、API Key、Webhook。** 密钥只放 `.env`，业务配置只放 `config/settings.yaml`。
 - **不改飞书多维表格结构。** 表 ID、字段名（“提交时间”“是否完成”“标准链接”“标准编号”“标准名称”）是外部契约；确需变更先问用户。
 - **不提交 `.env`、`logs/`、`downloads/`、`.cache/`、`backups/`、`docs/rpa-source/`。**
@@ -19,7 +20,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `app/main.py` | CLI 解析参数后按需加载执行器，不直接依赖业务模块 |
+| `app/main.py` / `app/entry.py` / `app/gui_main.py` | CLI 入口与打包统一入口（无参数 GUI，有参数 CLI）；纯 CLI 不加载 PySide6 |
 | `app/core/config.py` | `.env` + `settings.yaml` 延迟加载、缓存与校验（`get_settings`） |
 | `app/core/logger.py` | 控制台 + `logs/YYYYMMDD.log`，文本/JSON、结构化上下文与保留期清理 |
 | `app/core/lock.py` | filelock 进程互斥，冲突抛 `LockError` |
@@ -27,11 +28,16 @@
 | `app/core/context.py` | `TaskContext` / `ItemResult` / `TaskResult`（含 `needs_review` 统计） |
 | `app/core/database.py` | SQLite 连接、`PRAGMA user_version` 迁移、迁移前备份、备份/恢复 |
 | `app/core/exit_codes.py` | 统一退出码常量 |
-| `app/runtime/registry.py` | 显式任务注册表（daily/search/monthly/doctor/status/cleanup/backup/restore） |
-| `app/runtime/executor.py` | 统一加锁、计时、日志上下文、异常→退出码、任务摘要 |
-| `app/commands/` | doctor / status / cleanup / backup(+restore) 运维命令 |
-| `app/adapters/browser/` | `BrowserSession`、`wait_frame`、原子安全下载、异常现场采集 |
+| `app/runtime/registry.py` | 显式任务注册表（daily/search/monthly/run-schedule/schedule/install-browser/doctor/status/cleanup/backup/restore）与任务 GUI 元数据 |
+| `app/runtime/executor.py` | 统一加锁、计时、日志上下文、异常→退出码、任务摘要、拿到锁后清理取消标记 |
+| `app/runtime/parameters.py` | 统一参数定义/校验/条件显示/相对日期/脱敏快照，CLI、GUI、调度共享 |
+| `app/runtime/settings_store.py` | SQLite 系统设置与任务保存参数持久化、优先级解析、配置覆盖辅助 |
+| `app/scheduler/` | `models.py` 纯时间计算（每天/工作日/每周/每月/月末/闰年）、`service.py` 计划配置/实例去重/排队/一致性修复、`windows.py` pywin32 COM 适配 |
+| `app/gui/` | PySide6 主窗口、卡片、弹窗、QProcess 进程管理、主题 QSS/令牌/SVG 资源（只能由 GUI 入口导入） |
+| `app/commands/` | doctor / status / cleanup / backup(+restore) / schedule / browser_install 运维命令 |
+| `app/adapters/browser/` | `BrowserSession`、`wait_frame`、原子安全下载、异常现场采集、`healing.py` 公共分级定位（L1-L6 确定性校验/历史/AI 候选） |
 | `app/adapters/feishu/` | 认证、HTTP（`RequestMode` 分类重试）、多维表格、知识库分步上传/核验、消息通知 |
+| `app/adapters/llm/` | OpenAI 兼容 Chat Completions 客户端（仅元素候选 JSON 匹配，密钥只读环境变量） |
 | `app/adapters/captcha.py` | 验证码识别（分类重试） |
 | `app/modules/standard/models.py` | 需求、标准信息、检索/归档/通知结果、月度变化等模型 |
 | `app/modules/standard/rules.py` | 规范化/精确匹配/版本与文件身份/需求指纹/检索解析/月度比对/PDF 校验 |
@@ -39,6 +45,8 @@
 | `app/modules/standard/services/` | 需求、登录、检索、下单、下载、归档、回写、通知、状态仓库、清理、托管导出 Excel 解析 |
 | `app/modules/standard/workflows/` | `daily.py` / `search.py` / `monthly_live.py`（原月度 RPA 对齐流程）/ `monthly.py`（月度 CLI 与只读快照比对）/ `common.py`（共享阶段、归档、清理） |
 | `tests/` | 自动化测试；`tests/fixtures/site/` 为本地静态测试页面 |
+| `packaging/StandardRPA.spec` | PyInstaller onedir 配置：同 EXE 双击 GUI / 带参数 CLI；不打包 `.env`/登录态/日志/数据库 |
+| `docs/` | 含 `gui.md` / `scheduler.md` / `ai-locator.md` / `packaging.md` 等使用与部署说明 |
 
 ## 代码风格与可靠性约束
 
@@ -54,12 +62,15 @@
 - 统一 `get_logger(__name__)`，不要 `print` 日志（CLI 命令输出用 `sys.stdout.write`）；日志/异常不得包含密码、token、Cookie、Webhook URL；异常现场跳过登录页并脱敏 URL。
 - 清理只处理归属明确且已归档/已确认空的内容；远端临时文件夹清理默认关闭。
 - 浏览器通过 `BrowserSession` 获取，不要临时 `sync_playwright()` 启动新浏览器。
+- GUI 任务必须通过 `QProcess` 独立子进程/CLI 执行，禁止在 GUI 主线程运行 Playwright、飞书、大模型请求或阻塞等待；页面元素定位优先复用 `healing.py`，AI 只能返回候选 ID，不得执行 AI 生成的代码/JS，不得自动替换高风险操作（下单/删除/覆盖/审批）。
+- 调度配置与计划实例保存在 SQLite；Windows 计划任务只持有稳定程序路径与 `run-schedule --id <daily|monthly>`，注册失败必须反馈真实原因且不得写入虚假启用状态。
 - 保持 Python 3.12 类型写法与 `from __future__ import annotations`；依赖用 uv 管理，不要手工改 `.venv`。
 
 ## 验证要求
 
 - 改完执行：
   ```powershell
+  uv sync --extra gui --extra scheduler --extra build
   uv run --no-sync ruff format .
   uv run --no-sync ruff check .
   uv run --no-sync ruff format --check .
@@ -88,7 +99,11 @@ uv run --no-sync python -m app.main --help
 uv run --no-sync python -m app.main doctor
 
 # 业务与只读命令
-uv run --no-sync python -m app.main daily [--dry-run] [--headful]
+uv run --no-sync python -m app.gui_main
+uv run --no-sync python -m app.main daily [--date-mode ...] [--limit N] [--dry-run] [--headful] [--no-notify]
+uv run --no-sync python -m app.main run-schedule --id daily
+uv run --no-sync python -m app.main schedule [--repair] [--json]
+uv run --no-sync python -m app.main install-browser
 uv run --no-sync python -m app.main search "GB/T 19994-2026" [--json]
 uv run --no-sync python -m app.main monthly [--dry-run] [--headful]
 uv run --no-sync python -m app.main monthly --file standards.txt [--snapshot snap.json]
@@ -107,6 +122,8 @@ uv run --no-sync python scripts/benchmark.py
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_daily.ps1 -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_daily.ps1 -Command doctor
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_scheduled_task.ps1 -Time "08:30"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\init_install.ps1
 ```
 
 退出码：`0` 成功/无需求；`1` 失败/待核验/运行异常；`2` 参数/子命令错误；`3` 配置错误；`4` 登录失败；`5` 任务锁冲突；`130` 人工中断。

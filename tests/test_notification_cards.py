@@ -123,7 +123,7 @@ def test_日常查新成功卡片():
     assert len(msg.cards) == 1 and msg.texts == []
     card = msg.cards[0]
     assert card["schema"] == "2.0"
-    assert card["header"]["title"]["content"] == "日常标准查新｜查新成功"
+    assert card["header"]["title"]["content"] == "日常标准检索｜查新成功"
     assert card["header"]["template"] == "green"
     content = markdown_content(card)
     assert "**标准编号**：GB/T 12742-2026" in content
@@ -145,7 +145,7 @@ def test_日常查新处理失败卡片():
         timestamp=FIXED_TIME,
     )
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["title"]["content"] == "日常标准检索｜处理失败"
     assert card["header"]["template"] == "red"
     content = markdown_content(card)
     assert "**标准编号**：GB/T 19994-2026" in content
@@ -157,7 +157,7 @@ def test_日常查新待人工处理卡片_多个结果():
     service, msg = make_service()
     service.multiple("GB/T 19994-2026")
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜待人工处理"
+    assert card["header"]["title"]["content"] == "日常标准检索｜待人工处理"
     assert card["header"]["template"] == "orange"
     content = markdown_content(card)
     assert "**标准编号**：GB/T 19994-2026" in content
@@ -169,7 +169,7 @@ def test_日常查新无新增需求卡片():
     service, msg = make_service()
     service.no_demands(FIXED_TIME)
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜无新增需求"
+    assert card["header"]["title"]["content"] == "日常标准检索｜无新增需求"
     assert card["header"]["template"] == "blue"
     assert "**检查结果**：当前暂无待处理的标准查新需求" in markdown_content(card)
     assert card_buttons(card) == []
@@ -319,7 +319,7 @@ def test_登录失败卡片_日常与月度():
     service.monthly_login_failed()
     for card, title in zip(
         msg.cards,
-        ["日常标准查新｜处理失败", "月度标准查新｜处理失败"],
+        ["日常标准检索｜处理失败", "月度标准查新｜处理失败"],
         strict=True,
     ):
         assert card["header"]["title"]["content"] == title
@@ -560,7 +560,7 @@ def test_日常批量成功卡片合并五条为一张():
     assert outcome is SendOutcome.SENT
     assert len(msg.cards) == 1
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜查新成功"
+    assert card["header"]["title"]["content"] == "日常标准检索｜查新成功"
     assert card["header"]["template"] == "green"
     content = markdown_content(card)
     assert "**处理结果**：本次完成 5 条标准，已上传知识库" in content
@@ -665,7 +665,7 @@ def test_日常待人工处理同类多条合并为一张卡片():
     service.flush_alert_batch()
     assert len(msg.cards) == 1
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜待人工处理"
+    assert card["header"]["title"]["content"] == "日常标准检索｜待人工处理"
     assert card["header"]["template"] == "orange"
     content = markdown_content(card)
     assert "**处理结果**：本次共 3 条标准待人工处理" in content
@@ -691,7 +691,7 @@ def test_日常处理失败同类多条合并为一张卡片():
     service.flush_alert_batch()
     assert len(msg.cards) == 1
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["title"]["content"] == "日常标准检索｜处理失败"
     assert card["header"]["template"] == "red"
     content = markdown_content(card)
     assert "**处理结果**：本次共 2 条标准处理失败" in content
@@ -734,8 +734,8 @@ def test_不同业务与结果类型分别合并为一张卡片():
     )
     service.flush_alert_batch()
     assert [card["header"]["title"]["content"] for card in msg.cards] == [
-        "日常标准查新｜待人工处理",
-        "日常标准查新｜处理失败",
+        "日常标准检索｜待人工处理",
+        "日常标准检索｜处理失败",
         "月度标准查新｜待人工处理",
         "月度标准查新｜处理失败",
     ]
@@ -789,7 +789,7 @@ def test_日常索取记录超时失败_与检索无结果区分文案():
     )
     assert len(msg.cards) == 1
     card = msg.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["title"]["content"] == "日常标准检索｜处理失败"
     content = markdown_content(card)
     assert "**失败原因**：未找到对应索取记录" in content
     assert "未检索到标准" not in content

@@ -30,7 +30,7 @@ from app.modules.standard.models import SendOutcome
 
 log = get_logger(__name__)
 
-BUSINESS_DAILY = "日常标准查新"
+BUSINESS_DAILY = "日常标准检索"
 BUSINESS_MONTHLY = "月度标准查新"
 RESULT_SUCCESS = "查新成功"
 RESULT_FAILED = "处理失败"

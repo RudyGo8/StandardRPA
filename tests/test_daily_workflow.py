@@ -669,7 +669,7 @@ def test_run_daily_无待处理需求发送通知(monkeypatch, tmp_path):
     assert run_daily() == 0
     assert len(feishu.message.cards) == 1
     card = feishu.message.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜无新增需求"
+    assert card["header"]["title"]["content"] == "日常标准检索｜无新增需求"
     assert card["header"]["template"] == "blue"
     assert "当前暂无待处理的标准查新需求" in str(card)
     assert feishu.message.texts == []
@@ -711,7 +711,7 @@ def test_run_daily_登录失败发送告警并返回1(monkeypatch, tmp_path):
     assert run_daily() == 4
     assert len(feishu.message.cards) == 1
     card = feishu.message.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["title"]["content"] == "日常标准检索｜处理失败"
     assert card["header"]["template"] == "red"
     assert "登录失败" in str(card)
     with Database(tmp_path / "state.db") as db:
@@ -926,7 +926,7 @@ def test_一次运行多条待人工处理合并为一张卡片(tmp_path):
     assert result.fail_count == 3
     assert len(message.cards) == 1
     card = message.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜待人工处理"
+    assert card["header"]["title"]["content"] == "日常标准检索｜待人工处理"
     content = _card_markdown(card)
     assert "**处理结果**：本次共 3 条标准待人工处理" in content
     for index in range(1, 4):
@@ -944,7 +944,7 @@ def test_一次运行多条处理失败合并为一张卡片(tmp_path):
     assert result.fail_count == 2
     assert len(message.cards) == 1
     card = message.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜处理失败"
+    assert card["header"]["title"]["content"] == "日常标准检索｜处理失败"
     content = _card_markdown(card)
     assert "**处理结果**：本次共 2 条标准处理失败" in content
     assert "- GB/T 1-2020｜下载失败" in content

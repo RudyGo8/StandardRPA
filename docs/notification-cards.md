@@ -56,7 +56,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜查新成功"
+      "content": "日常标准检索｜查新成功"
     },
     "template": "green"
   },
@@ -154,7 +154,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜处理失败"
+      "content": "日常标准检索｜处理失败"
     },
     "template": "red"
   },
@@ -215,7 +215,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜待人工处理"
+      "content": "日常标准检索｜待人工处理"
     },
     "template": "orange"
   },
@@ -276,7 +276,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜无新增需求"
+      "content": "日常标准检索｜无新增需求"
     },
     "template": "blue"
   },
@@ -858,7 +858,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜查新成功"
+      "content": "日常标准检索｜查新成功"
     },
     "template": "green"
   },
@@ -988,7 +988,7 @@
   "header": {
     "title": {
       "tag": "plain_text",
-      "content": "日常标准查新｜待人工处理"
+      "content": "日常标准检索｜待人工处理"
     },
     "template": "orange"
   },

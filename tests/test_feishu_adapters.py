@@ -469,7 +469,7 @@ def test_message_client_发送卡片():
     client = MessageClient(http, "https://open.feishu.cn/open-apis/bot/v2/hook/test")
     card = {
         "schema": "2.0",
-        "header": {"title": {"tag": "plain_text", "content": "日常标准查新｜查新成功"}},
+        "header": {"title": {"tag": "plain_text", "content": "日常标准检索｜查新成功"}},
         "body": {"elements": []},
     }
     client.send_card(card)

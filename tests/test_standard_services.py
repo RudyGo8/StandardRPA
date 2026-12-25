@@ -576,7 +576,7 @@ def test_notification_发送成功():
     assert message.texts == []
     assert len(message.cards) == 1
     card = message.cards[0]
-    assert card["header"]["title"]["content"] == "日常标准查新｜查新成功"
+    assert card["header"]["title"]["content"] == "日常标准检索｜查新成功"
     assert card["header"]["template"] == "green"
     text = _card_text(card)
     assert "GB/T 1-2020" in text
@@ -620,14 +620,14 @@ def test_notification_卡片标题与状态映射():
     service.failed_unexpected("GB/T 1", RuntimeError("boom"))
     service.login_failed()
     assert [card["header"]["title"]["content"] for card in message.cards] == [
-        "日常标准查新｜无新增需求",
-        "日常标准查新｜待人工处理",
-        "日常标准查新｜待人工处理",
-        "日常标准查新｜待人工处理",
-        "日常标准查新｜待人工处理",
-        "日常标准查新｜处理失败",
-        "日常标准查新｜处理失败",
-        "日常标准查新｜处理失败",
+        "日常标准检索｜无新增需求",
+        "日常标准检索｜待人工处理",
+        "日常标准检索｜待人工处理",
+        "日常标准检索｜待人工处理",
+        "日常标准检索｜待人工处理",
+        "日常标准检索｜处理失败",
+        "日常标准检索｜处理失败",
+        "日常标准检索｜处理失败",
     ]
     assert [card["header"]["template"] for card in message.cards] == [
         "blue",
